@@ -50,12 +50,14 @@ test("the tree is Boss -> each org orchestrator -> its projects -> the agents wo
   assert.deepEqual(tree.seats.find((s) => s.org === "personal").projects, []);
 });
 
-test("an org picked shows the Boss and only that org's orchestrator and agents", () => {
+test("an org picked shows only that org's orchestrator and agents: the Boss lives under All alone", () => {
   const list = [ag("t1", R, { name: "orch-workspace" }), ag("t3", `${R}/ag/shop/main`), ag("t5", `${R}/cs/site/main`)];
   const tree = buildTree(list, { org: "cs" });
-  assert.equal(tree.boss.address, "t1");
+  assert.equal(tree.withBoss, false);
   assert.deepEqual(tree.seats.map((s) => s.org), ["cs"]);
   assert.deepEqual(tree.seats[0].projects.map((p) => p.name), ["site"]);
+  assert.equal(buildTree(list).withBoss, true);
+  assert.equal(buildTree(list).boss.address, "t1");
 });
 
 test("agents outside every org go under Other, shown only when there are some (or it is picked)", () => {

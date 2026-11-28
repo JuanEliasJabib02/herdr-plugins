@@ -1146,9 +1146,12 @@ export default class Agents extends View {
       // The Workspace Boss gives the orders: the org orchestrators hang under it, with tree lines.
       // Its helpers (other Claudes at the workspace root) are a count on its row; with no Boss
       // running they keep rows of their own. Terminals at the root hang under it with its jobs.
-      ...(tree.boss ? ownerEls(tree.boss, 0, listedAgents, false, ORG_LABEL.workspace) : [offRow("workspace")]),
-      ...this.branches(t, "seat-branch", [jobsGroup("boss-jobs", tree.jobs), ...tree.root.map(extraEls),
-        ...(tree.boss ? [] : tree.helpers.map((h) => (h.sleeping ? [this.sleepRow(t, h, now)] : withKids(h, 0)))), ...tree.seats.map(seatEls)]),
+      // An org picked shows its seat alone: the Boss spans every org, so it lives under All.
+      ...(tree.withBoss ? [
+        ...(tree.boss ? ownerEls(tree.boss, 0, listedAgents, false, ORG_LABEL.workspace) : [offRow("workspace")]),
+        ...this.branches(t, "seat-branch", [jobsGroup("boss-jobs", tree.jobs), ...tree.root.map(extraEls),
+          ...(tree.boss ? [] : tree.helpers.map((h) => (h.sleeping ? [this.sleepRow(t, h, now)] : withKids(h, 0)))), ...tree.seats.map(seatEls)]),
+      ] : tree.seats.flatMap(seatEls)),
     ];
 
     return v_flex()
