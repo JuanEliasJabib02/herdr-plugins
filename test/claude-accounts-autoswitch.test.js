@@ -671,6 +671,49 @@ test("local-165: personal at its limit on both ag,personal logins falls back to 
   assert.equal(s.read("active.cs"), dirs[COLD]);
 });
 
+test("local-165 S8: personal may move onto and off a Team seat with 5h/weekly windows; any other org, or a Team with no windows, never", () => {
+  const team = acct("t", "Team Premium", 6, 20);
+  assert.equal(isAutoSwitchEligible(team), false, "no org option: Team stays out, as before");
+  assert.equal(isAutoSwitchEligible(team, { teamSeats: true }), true);
+  assert.equal(isAutoSwitchEligible(acct("n", "Team", null, null), { teamSeats: true }), false, "a Team with no windows bills per use");
+  assert.equal(isAutoSwitchEligible(acct("e", "Enterprise", 0, 0), { teamSeats: true }), false, "Enterprise never");
+  assert.equal(isAutoSwitchEligible(team, { teamSeats: true, excluded: ["t"] }), false, "the owner's exclusion still wins");
+  const full = acct("m", "Max 5x", 100, 40);
+  assert.equal(pickAutoSwitch(docOf("m", full, team), { now: NOW }).action, "stay");
+  assert.deepEqual([pickAutoSwitch(docOf("m", full, team), { now: NOW, teamSeats: true }).to], ["t"]);
+  const teamFull = acct("t", "Team Premium", 99, 20);
+  const max = acct("m", "Max 5x", 10, 10);
+  assert.equal(pickAutoSwitch(docOf("t", teamFull, max), { now: NOW }).reason, "notSubscription");
+  assert.deepEqual([pickAutoSwitch(docOf("t", teamFull, max), { now: NOW, teamSeats: true }).to], ["m"], "and moves off it at the line");
+});
+
+test("local-165 S8: personal at its limit falls back to coldsmoke's Team seat; cs on Team seats stays as before", () => {
+  const TEAM = "claude_team";
+  const s = sandbox({ workspace: true });
+  const COLD2 = "coldcol2-7777-4777-8777-777777777777";
+  const dirs = accounts(s, [
+    { id: DEV, type: MAX, session: 100, weekly: 40 },
+    { id: USE, type: MAX, session: 10, weekly: 100 },
+    { id: COLD, type: TEAM, session: 99, weekly: 20 },
+    { id: COLD2, type: TEAM, session: 6, weekly: 20 },
+  ], DEV);
+  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  providerRows(s, [...PROVIDERS, ["coldsmoke2", "cold", "cs,personal"]]);
+  writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
+  writeFileSync(join(s.state, "active.ag"), dirs[DEV]);
+  writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  const check = s.cli(["auto-switch", "check", "--json"]);
+  assert.equal(check.status, 0, check.stderr);
+  const by = Object.fromEntries(JSON.parse(check.stdout).orgs.map((x) => [x.org, x]));
+  assert.deepEqual([by.personal.action, by.personal.to], ["switch", COLD2], "personal takes the Team seat with room");
+  assert.deepEqual([by.cs.action, by.cs.reason], ["none", "notSubscription"], "cs never auto-switches between Team seats");
+  assert.deepEqual([by.ag.action, by.ag.from], ["stay", DEV], "ag never gets coldsmoke");
+  assert.equal(s.read("active.personal"), dirs[COLD2]);
+  assert.equal(s.read("active.cs"), dirs[COLD]);
+  assert.equal(s.read("active.ag"), dirs[DEV]);
+});
+
 test("local-165: cs at its limit never gets an ag,personal login, whatever its room", () => {
   const s = sandbox({ workspace: true });
   const dirs = accounts(s, [
