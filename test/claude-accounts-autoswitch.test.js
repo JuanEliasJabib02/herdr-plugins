@@ -459,7 +459,7 @@ test("S5: an active pay-per-use account: the card, the footer and the popover sa
 // ── One active account per org (odd/tasks/autoswitch-orgs.md S1) ──────────
 
 const ORGS_MJS = pathToFileURL(join(MOD, "cli/orgs.mjs")).href;
-const { parseProfiles, poolOf, orgOfCwd, effectiveActives } = await import(ORGS_MJS);
+const { parseProfiles, parseProviders, poolOf, orgOfCwd, effectiveActives } = await import(ORGS_MJS);
 
 test("S1: the tsv's rows give each org its pool; personal is every listed account and System default", () => {
   const env = { HOME: "/Users/me" };
@@ -592,6 +592,86 @@ test("S1: `use` by hand sets every org whose pool has the account, and leaves th
   assert.equal(r.status, 0, r.stderr);
   assert.equal(s.read("active.ag"), dirs[AG2]);
   assert.equal(s.read("active.personal"), dirs[AG2]);
+});
+
+// ── Pools from mac-workspace's providers.tsv (autoswitch-providers, local-165) ──
+
+// The sandbox's harness/providers.tsv: [name, login, orgs].
+function providerRows(s, rows) {
+  const dir = join(s.box, "ws", "harness");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "providers.tsv"), ["name\tlogin\torgs", "# a comment", ...rows.map((r) => r.join("\t"))].join("\n") + "\n");
+}
+
+const COLD = "coldcold-4444-4444-8444-444444444444"; // login "cold", like coldsmoke: cs,personal
+const DEV = "devvdevv-5555-4555-8555-555555555555"; // login "devv", like samirdeveloper96: ag,personal
+const USE = "useeusee-6666-4666-8666-666666666666"; // login "usee", like samiruseclaude: ag,personal
+const PROVIDERS = [["coldsmoke", "cold", "cs,personal"], ["dev", "devv", "ag,personal"], ["use", "usee", "ag,personal"]];
+
+test("local-165: providers.tsv gives each org its pool by login, wherever the folder is; cs and ag never mix", () => {
+  const rows = [{ name: "ag", org: "ag", dir: "/h/.claude-profiles/ag" }];
+  rows.providers = parseProviders(["name\tlogin\torgs", "# c", "coldsmoke\tcoldsmoke\tcs,personal", "dev\tDev96\tag,personal",
+    "both\tboth\tcs,ag,personal", "odd\todd\tnowhere", ""].join("\n"));
+  assert.deepEqual(rows.providers.map((p) => [p.login, p.orgs]), [["coldsmoke", ["cs", "personal"]], ["dev96", ["ag", "personal"]],
+    ["both", ["personal"]], ["odd", []]], "a row naming cs and ag serves only personal");
+  const env = { HOME: "/h" };
+  const accounts = [
+    { id: "default", isDefault: true, email: "dev@coldsmoke.co", configDir: null },
+    { id: "cold", email: "dev@coldsmoke.co", configDir: "/herdr/cold/home" },
+    { id: "dev", email: "dev96@gmail.com", configDir: "/h/.claude-profiles/ag" },
+    { id: "both", email: "both@x.io", configDir: "/herdr/both/home" },
+    { id: "stranger", email: "who@gmail.com", configDir: "/h/.claude-profiles/ag" },
+  ];
+  assert.deepEqual([...poolOf("cs", accounts, rows, env)], ["default", "cold"]);
+  assert.deepEqual([...poolOf("ag", accounts, rows, env)], ["dev"], "a login no row names is no org's, even in ag's dir");
+  assert.deepEqual([...poolOf("personal", accounts, rows, env)], ["default", "cold", "dev", "both"]);
+});
+
+test("local-165: personal at its limit on both ag,personal logins falls back to coldsmoke; cs and ag stay in their own pools", () => {
+  const s = sandbox({ workspace: true });
+  const dirs = accounts(s, [
+    { id: DEV, type: MAX, session: 100, weekly: 40 },
+    { id: USE, type: MAX, session: 10, weekly: 100 },
+    { id: COLD, type: MAX, session: 6, weekly: 20 },
+  ], DEV);
+  // The profile rows name none of these folders (Herdr's own homes): only providers.tsv places them.
+  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  providerRows(s, PROVIDERS);
+  writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
+  writeFileSync(join(s.state, "active.ag"), dirs[DEV]);
+  writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  const check = s.cli(["auto-switch", "check", "--json"]);
+  assert.equal(check.status, 0, check.stderr);
+  const d = JSON.parse(check.stdout);
+  const by = Object.fromEntries(d.orgs.map((x) => [x.org, x]));
+  assert.deepEqual([by.personal.action, by.personal.from, by.personal.to], ["switch", DEV, COLD], "personal falls back to coldsmoke");
+  assert.deepEqual([by.ag.action, by.ag.from], ["stay", DEV], "ag never gets coldsmoke, even with room");
+  assert.equal(by.cs.action, "none", "cs is under the line");
+  assert.equal(s.read("active.personal"), dirs[COLD]);
+  assert.equal(s.read("active.ag"), dirs[DEV]);
+  assert.equal(s.read("active.cs"), dirs[COLD]);
+});
+
+test("local-165: cs at its limit never gets an ag,personal login, whatever its room", () => {
+  const s = sandbox({ workspace: true });
+  const dirs = accounts(s, [
+    { id: COLD, type: MAX, session: 99, weekly: 20 },
+    { id: DEV, type: MAX, session: 0, weekly: 0 },
+  ], COLD);
+  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  providerRows(s, PROVIDERS);
+  writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
+  writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  const d = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
+  const cs = d.orgs.find((x) => x.org === "cs");
+  assert.deepEqual([cs.action, cs.from], ["stay", COLD]);
+  assert.equal(s.read("active.cs"), dirs[COLD]);
+  // `use` by hand sets only the orgs whose providers allow it.
+  assert.equal(s.cli(["use", DEV, "--json"]).status, 0);
+  assert.equal(s.read("active.cs"), dirs[COLD], "an ag,personal login never becomes cs's");
+  assert.equal(s.read("active.ag"), dirs[DEV]);
 });
 
 test("S3: the toast of a per-org switch names the org; a global one reads as before", () => {
