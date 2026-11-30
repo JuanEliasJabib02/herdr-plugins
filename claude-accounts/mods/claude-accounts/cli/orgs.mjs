@@ -73,9 +73,9 @@ export function parseProfiles(text, env = process.env) {
 export function parseProviders(text) {
   const rows = [];
   for (const line of String(text).split("\n")) {
-    if (!line.trim() || line.startsWith("#")) continue;
+    if (!line.trim() || line.trim().startsWith("#")) continue;
     const [name, login, orgList] = line.split("\t").map((s) => (s ?? "").trim());
-    if (!name || !login || name === "name") continue;
+    if (!name || !login || name.toLowerCase() === "name" || login.includes("@")) continue;
     let orgs = (orgList ?? "").split(",").map((s) => s.trim()).filter((o) => ORGS.includes(o));
     if (orgs.includes("cs") && orgs.includes("ag")) orgs = orgs.filter((o) => o === "personal");
     rows.push({ name, login: login.toLowerCase(), orgs: [...new Set(orgs)] });
@@ -90,7 +90,9 @@ export async function readProfiles(env = process.env) {
   if (text === null) return null;
   const rows = parseProfiles(text, env);
   const providers = await readFile(providersFile(env), "utf8").catch(() => null);
-  if (providers !== null) rows.providers = parseProviders(providers);
+  // A file with no rows decides nothing: the dirs keep deciding.
+  const parsed = providers === null ? [] : parseProviders(providers);
+  if (parsed.length > 0) rows.providers = parsed;
   return rows;
 }
 
@@ -106,9 +108,13 @@ export function loginHandles(email) {
 // by its folder's profile row.
 export function orgsOfAccount(account, rows, env = process.env) {
   if (Array.isArray(rows?.providers)) {
+    // Fail closed: an email whose handles name several rows (its local part
+    // one provider, its domain another, or a login listed twice) serves only
+    // the orgs every one of those rows allows, never one picked by file order.
     const handles = loginHandles(account.email);
-    const row = rows.providers.find((p) => handles.includes(p.login));
-    return new Set(row ? row.orgs : []);
+    const matched = rows.providers.filter((p) => handles.includes(p.login));
+    if (matched.length === 0) return new Set();
+    return new Set(matched[0].orgs.filter((o) => matched.every((p) => p.orgs.includes(o))));
   }
   const own = orgOfAccount(account, rows, env);
   return new Set(own ? [own] : []);

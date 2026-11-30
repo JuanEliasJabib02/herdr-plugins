@@ -627,6 +627,24 @@ test("local-165: providers.tsv gives each org its pool by login, wherever the fo
   assert.deepEqual([...poolOf("personal", accounts, rows, env)], ["default", "cold", "dev", "both"]);
 });
 
+test("local-165 judgment: an email naming two providers (local part one, domain another) serves only the orgs both allow, whatever the row order", () => {
+  const env = { HOME: "/h" };
+  const cross = [{ id: "x", email: "coldsmoke@arcticgrey.com", configDir: "/herdr/x/home" }];
+  for (const order of [["cs", "ag"], ["ag", "cs"]]) {
+    const lines = { cs: "coldsmoke\tcoldsmoke\tcs,personal", ag: "arcticgrey\tarcticgrey\tag,personal" };
+    const rows = [];
+    rows.providers = parseProviders(order.map((o) => lines[o]).join("\n"));
+    assert.deepEqual([...poolOf("cs", cross, rows, env)], [], `cs never gets it (${order})`);
+    assert.deepEqual([...poolOf("ag", cross, rows, env)], [], `ag never gets it (${order})`);
+    assert.deepEqual([...poolOf("personal", cross, rows, env)], ["x"]);
+  }
+  const dup = [];
+  dup.providers = parseProviders("a\tsame\tcs,personal\nb\tsame\tag,personal");
+  assert.deepEqual([...poolOf("cs", [{ id: "d", email: "same@x.io" }], dup, env)], [], "a login listed twice for cs and ag is neither's");
+  const junk = parseProviders("Name\tLogin\torgs\n  # indented comment\nmail\tsomeone@x.io\tcs");
+  assert.deepEqual(junk, [], "a header in any case, an indented comment and a login that is an email are no rows");
+});
+
 test("local-165: personal at its limit on both ag,personal logins falls back to coldsmoke; cs and ag stay in their own pools", () => {
   const s = sandbox({ workspace: true });
   const dirs = accounts(s, [
