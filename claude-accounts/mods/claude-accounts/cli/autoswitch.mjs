@@ -43,7 +43,7 @@
 // account that is no org's active one (pickSessionMoves, local-39).
 
 import { parseArgs } from "node:util";
-import { isAutoSwitchPlan, isSpendLimited } from "../plans.js";
+import { hasPlanWindows, isAutoSwitchPlan, isSpendLimited, planByName } from "../plans.js";
 import { FILES, stateHome } from "./paths.mjs";
 import { failure, readJson, rebuildContract, render, withLock, writeAtomic } from "./files.mjs";
 import { knownAccounts, readSettings, sameEmail, switchAccount, switchOrgAccount } from "./accounts.mjs";
@@ -65,8 +65,16 @@ const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
 // Pro, Max and Ultra (plans.js autoSwitch): an individual subscription.
 export const isSubscription = (plan) => isAutoSwitchPlan(plan);
 
-export function isAutoSwitchEligible(account, { excluded = [] } = {}) {
-  return Boolean(account) && isSubscription(account.plan) && !isSpendLimited(account) && !excluded.includes(account.id);
+// A Team seat whose usage shows a 5-hour or weekly window: seat billing with
+// limits, like a subscription (autoswitch-providers S8, local-165).
+export const isTeamSeat = (account) =>
+  Boolean(account) && planByName(account.plan)?.organizationType === "claude_team" && hasPlanWindows(account);
+
+// teamSeats: the org may also move onto (and off) such a Team seat. Only
+// personal does (Samir 2026-11-30, "team-seat-ok"): it may spend every login.
+export function isAutoSwitchEligible(account, { excluded = [], teamSeats = false } = {}) {
+  return Boolean(account) && (isSubscription(account.plan) || (teamSeats && isTeamSeat(account))) &&
+    !isSpendLimited(account) && !excluded.includes(account.id);
 }
 
 // Numbers good enough to decide on: read within FRESH_MS, with no error and
@@ -114,12 +122,12 @@ function withSameLogin(active, def, now) {
 
 const sameLogin = (a, b) => sameEmail(a.email, b.email) && (a.org ?? null) === (b.org ?? null);
 
-export function pickAutoSwitch(doc, { now = Date.now(), line = SWITCH_LINE, excluded = [] } = {}) {
+export function pickAutoSwitch(doc, { now = Date.now(), line = SWITCH_LINE, excluded = [], teamSeats = false } = {}) {
   const accounts = Array.isArray(doc?.accounts) ? doc.accounts : [];
   const def = accounts.find((a) => a.isDefault) ?? null;
   const active = withSameLogin(accounts.find((a) => a.id === doc?.active) ?? null, def, now);
   if (!active) return { action: "none", reason: "noActive" };
-  if (!isSubscription(active.plan) && !atSpendLimit(active)) return { action: "none", reason: "notSubscription" };
+  if (!isSubscription(active.plan) && !(teamSeats && isTeamSeat(active)) && !atSpendLimit(active)) return { action: "none", reason: "notSubscription" };
   if (!isFresh(active, now)) return { action: "none", reason: "stale" };
   const full = tightest(active);
   if (full.percent < line) return { action: "none", reason: "underLine" };
@@ -130,7 +138,7 @@ export function pickAutoSwitch(doc, { now = Date.now(), line = SWITCH_LINE, excl
   let best = null;
   for (const a of accounts) {
     if (a.id === active.id || a.isDefault || sameLogin(a, active)) continue;
-    if (!isAutoSwitchEligible(a, { excluded }) || !isSignedIn(a)) continue;
+    if (!isAutoSwitchEligible(a, { excluded, teamSeats }) || !isSignedIn(a)) continue;
     const room = line - tightest(withoutPastWindows(a, now)).percent;
     const fresh = isFresh(a, now);
     if (room > 0 && (!best || room > best.room || (room === best.room && fresh && !best.fresh))) best = { id: a.id, room, fresh };
@@ -168,7 +176,7 @@ async function record(home, decision, now, org) {
 export function pickOrgAutoSwitch(doc, { org, active, pool, ...options }) {
   if (!active) return { action: "none", reason: "noActive" };
   const accounts = (doc?.accounts ?? []).filter((a) => a.isDefault || pool.has(a.id));
-  return pickAutoSwitch({ ...doc, active, accounts }, options);
+  return pickAutoSwitch({ ...doc, active, accounts }, { ...options, teamSeats: org === "personal" });
 }
 
 // Sessions off their org's account (local-39): a live Claude can run on an
