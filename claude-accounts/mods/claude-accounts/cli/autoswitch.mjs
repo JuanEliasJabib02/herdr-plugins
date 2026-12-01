@@ -345,6 +345,7 @@ export async function autoSwitchCommand(args) {
   }
   if ((verb !== "exclude" && verb !== "include") || positionals.length !== 2 || id === "default") throw usageError();
   const home = stateHome();
+  if (id.startsWith("tsv:")) throw failure(`${id} is a mac-workspace claude-profiles.tsv row: keep it out of the switch there (its row), not in Herdr`, 7);
   await knownAccounts(home);
   await withLock(home, async () => {
     const path = join(home, FILES.accounts);

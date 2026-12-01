@@ -9,7 +9,9 @@
 //   personal   every listed account, whatever its org, and System default
 //              (Samir 2026-11-24: personal uses every Claude account, only for
 //              its quota), as the launcher's `fits` allows it; an unlisted
-//              folder is no one's.
+//              folder is no one's. A claude-profiles.tsv row adopted as an
+//              account (source "tsv") serves only its own row's org, in every
+//              pool, with or without providers.tsv.
 // Each org has its own active account, `active.<org>` in the state folder
 // (the `active` file's format: the exact config dir, "" for System default).
 // An org with no such file, or one naming an account outside its pool,
@@ -107,6 +109,9 @@ export function loginHandles(email) {
 // The orgs an account serves: by providers.tsv when the rows carry it, else
 // by its folder's profile row.
 export function orgsOfAccount(account, rows, env = process.env) {
+  // An adopted claude-profiles.tsv row serves its own row's org only, whatever
+  // its login's provider may fuel (cs and ag never get another org's dir).
+  if (account.profileOrg) return new Set(ORGS.includes(account.profileOrg) ? [account.profileOrg] : []);
   if (Array.isArray(rows?.providers)) {
     // Fail closed: an email whose handles name several rows (its local part
     // one provider, its domain another, or a login listed twice) serves only
@@ -135,6 +140,7 @@ export function orgOfAccount(account, rows, env = process.env) {
 // listed one and System default.
 export function poolOf(org, accounts, rows, env = process.env) {
   const fits = (a) => {
+    if (a.profileOrg) return a.profileOrg === org;
     if (Array.isArray(rows?.providers)) return orgsOfAccount(a, rows, env).has(org);
     const own = orgOfAccount(a, rows, env);
     return org === "personal" ? own !== null || a.isDefault : own === org;

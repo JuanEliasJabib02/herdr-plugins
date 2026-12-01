@@ -24,7 +24,8 @@
 // T3 and T4 read the accounts through it. Each account: { id, email, org,
 // orgUuid (a saved account's as saved, System default's its login's),
 // configDir (null for System default, else the exact string),
-// lastAuthenticatedAt, source: "orca" | "herdr" | "system", isDefault,
+// lastAuthenticatedAt, source: "orca" | "herdr" | "system" | "tsv" (a
+// mac-workspace claude-profiles.tsv row, id tsv:<row>), isDefault,
 // signedIn (its folder's .claude.json names a login), login (that login:
 // { email, org, orgUuid }, or null), signedInAs (a saved account whose folder
 // holds another login than the saved one: that login's email, else null,
@@ -44,7 +45,7 @@ import { planOf } from "../plans.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
@@ -349,9 +350,48 @@ export async function knownAccounts(home = stateHome(), env = process.env) {
     duplicateOf: duplicate?.id ?? null,
     autoSwitchExcluded: false,
   };
+  // mac-workspace's claude-profiles.tsv rows are accounts in place (Samir
+  // 2026-11-30, "Adopt rows in Herdr"): the row's dir as-is, never copied,
+  // provisioned or deleted, and only for its own org (profileOrg), so cs and
+  // ag never get another org's dir. ~/.claude is System default already; a
+  // dir an account already has stays that account.
+  const adopted = adoptedRows(await readProfiles(env), saved, env);
+  const all = [...saved, ...adopted];
   // A config dir no saved account has reads as System default.
-  const active = activeConfigDir ? (saved.find((a) => a.configDir === activeConfigDir)?.id ?? "default") : "default";
-  return { active, activeConfigDir, accounts: [systemDefault, ...saved] };
+  const active = activeConfigDir ? (all.find((a) => a.configDir === activeConfigDir)?.id ?? "default") : "default";
+  return { active, activeConfigDir, accounts: [systemDefault, ...all] };
+}
+
+function adoptedRows(rows, saved, env) {
+  if (!Array.isArray(rows)) return [];
+  const systemDir = join(env.HOME || homedir(), ".claude");
+  const out = [];
+  for (const row of rows) {
+    const id = `tsv:${row.name}`;
+    const same = (a) => a.configDir === row.dir || a.id === id;
+    // One account per folder and per row name: the first one wins.
+    if (row.dir === systemDir || saved.some(same) || out.some(same)) continue;
+    const login = folderLogin(row.dir, env);
+    out.push({
+      id,
+      email: login?.email ?? null,
+      org: login?.org ?? null,
+      orgUuid: login?.orgUuid ?? null,
+      plan: login?.plan ?? null,
+      configDir: row.dir,
+      lastAuthenticatedAt: null,
+      source: "tsv",
+      profile: row.name,
+      profileOrg: row.org,
+      isDefault: false,
+      signedIn: Boolean(login),
+      login,
+      signedInAs: null,
+      duplicateOf: null,
+      autoSwitchExcluded: false,
+    });
+  }
+  return out;
 }
 
 // ── list ────────────────────────────────────────────────────────────────────
@@ -485,6 +525,7 @@ export async function remove(args) {
     const known = await knownAccounts(home);
     const found = known.accounts.find((a) => a.id === id && !a.isDefault);
     if (!found) throw unknownAccount(id);
+    if (found.source === "tsv") throw usageError(`remove <id>: ${id} is mac-workspace's claude-profiles.tsv row ${found.profile}; remove the row there`);
     if (known.active === id) {
       await writeAtomic(pathOf(home, FILES.active), "");
       await rebuildContract(home);
@@ -724,6 +765,9 @@ export async function login(args) {
   } else {
     account = known.accounts.find((a) => a.id === target);
     if (!account) throw unknownAccount(target);
+    // An adopted claude-profiles.tsv row signs in through mac-workspace, where
+    // its folder belongs (ws claude login <row>), never through Herdr.
+    if (account.source === "tsv") throw failure(`${target} is mac-workspace's claude-profiles.tsv row ${account.profile}: sign it in with \`ws claude login ${account.profile}\``, 7);
   }
   let registered = false;
   const dropStaging = () => {

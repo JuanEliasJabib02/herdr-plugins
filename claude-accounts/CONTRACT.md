@@ -184,7 +184,8 @@ this same path on its own (to a Max or Pro account only), so `active` can
 change without a click; read the file again rather than caching it. With
 mac-workspace's claude-profiles.tsv the switch runs per org, and each org's
 account is `active.<org>` in the state folder (RECIPE.md, "One active
-account per org"); `active` stays the account outside every org.
+account per org"); `active` stays the account outside every org. Its rows are accounts too, with ids `tsv:<row name>` (no field changes:
+they read like any saved account).
 
 ### `resume --terminal <t> --account <id|default> [--message <text>] [--wait <s>] --json`
 

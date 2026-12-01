@@ -202,6 +202,14 @@ the same files and run the same commands: see [CONTRACT.md](CONTRACT.md).
   every listed account and System default, as the launcher allows. `active.<org>` in the state folder (the `active` file's
   format) is that org's account; an org with none, or one naming an account
   outside its pool, follows the global `active` when it is in the pool.
+  - Each row of that table is an account too, in place (claude-profile-rows,
+    Samir 2026-11-30): id `tsv:<row name>`, its config folder as-is (never
+    copied, provisioned, linked into or deleted; `remove` refuses it: drop the
+    row in mac-workspace instead), signed in with that folder's own /login.
+    A row serves only its own org's pool, whatever its login's provider may
+    fuel, so cs and ag never get another org's folder and ag stays on its own
+    account while personal switches. `~/.claude` stays System default, and a
+    folder a saved account already has stays that account.
   - The automatic switch runs per org, cs, then ag, then personal: each
     org's account at the line moves to the account of its own pool with the
     most room, and only the Claude terminals whose folder is in that org

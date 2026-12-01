@@ -12,7 +12,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -969,4 +969,122 @@ test("local-39 verify: restart mode records a session move once: a poll that fin
   assert.equal(d.sessions, undefined, "already heading to P1");
   assert.equal(existsSync(join(s.state, "auto-switch.json")), false, "no record, so no repeated toast");
   assert.deepEqual(JSON.parse(s.read("restart.json")).items.map((x) => [x.terminal, x.to]), [["t10h", P1]]);
+});
+
+// ── mac-workspace's claude-profiles.tsv rows as accounts in place (claude-profile-rows) ──
+
+// A profile dir under the sandbox HOME, signed in as `email` on a Max plan.
+function profileDir(s, name, email) {
+  const dir = join(s.home, ".claude-profiles", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".claude.json"), JSON.stringify({
+    oauthAccount: { emailAddress: email, organizationName: "Org", organizationUuid: `${name.padEnd(8, "x").slice(0, 8)}-0000-4000-8000-000000000000`, organizationType: MAX },
+  }));
+  return dir;
+}
+
+// Usage numbers for ids (no accounts.json entry needed): { id: [session, weekly] }.
+function seedUsage(s, numbers) {
+  const now = Date.now();
+  const accounts = {};
+  for (const [id, [session, weekly]] of Object.entries(numbers)) {
+    accounts[id] = {
+      usage: { session: { percent: session, resetsAt: now + HOUR }, weekly: { percent: weekly, resetsAt: now + 48 * HOUR }, fable: null, monthly: null },
+      credits: null, source: "fetch", usageUpdatedAt: now - MIN, checkedAt: now, error: null, errorDetail: null, needsSignIn: false,
+      failureStreak: 0, retryAt: null, liveAt: null, claim: null, login: null,
+    };
+  }
+  writeFileSync(join(s.state, "usage-state.json"), JSON.stringify({ version: 1, accounts }));
+}
+
+function personalRows(s) {
+  accounts(s, [], null);
+  const dev = profileDir(s, "samirdeveloper96", "samirdeveloper96@gmail.com");
+  const cold = profileDir(s, "personal-dev96", "dev@coldsmoke.co");
+  const ag = profileDir(s, "ag", "samiruseclaude@gmail.com");
+  orgRows(s, [
+    ["cs", "cs", join(s.home, ".claude"), "yes"],
+    ["ag", "ag", ag, "yes"],
+    ["personal", "personal", dev, "yes"],
+    ["personal-coldsmoke", "personal", cold, "no"],
+  ]);
+  return { dev, cold, ag };
+}
+
+test("claude-profile-rows S1: each claude-profiles.tsv row is an account in place: its dir as-is, source tsv, nothing written into it", () => {
+  const s = sandbox({ workspace: true });
+  const { dev, cold, ag } = personalRows(s);
+  const before = readFileSync(join(cold, ".claude.json"), "utf8");
+  const r = s.cli(["list", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const rows = JSON.parse(r.stdout).accounts.filter((a) => a.id.startsWith("tsv:")).map((a) => [a.id, a.configDir, a.email, !a.needsSignIn]);
+  assert.deepEqual(rows, [
+    ["tsv:ag", ag, "samiruseclaude@gmail.com", true],
+    ["tsv:personal", dev, "samirdeveloper96@gmail.com", true],
+    ["tsv:personal-coldsmoke", cold, "dev@coldsmoke.co", true],
+  ], "~/.claude stays System default");
+  assert.deepEqual(readdirSync(cold).sort(), [".claude.json"], "no links, no CLAUDE.md");
+  assert.equal(readFileSync(join(cold, ".claude.json"), "utf8"), before);
+  assert.equal(JSON.parse(s.read("accounts.json")).length, 0, "accounts.json is not rewritten with the rows");
+  const rm = s.cli(["remove", "tsv:personal-coldsmoke"]);
+  assert.notEqual(rm.status, 0);
+  assert.match(rm.stderr, /claude-profiles\.tsv row personal-coldsmoke/);
+  assert.equal(existsSync(cold), true, "remove never deletes an adopted dir");
+  const login = s.cli(["login", "tsv:personal-coldsmoke"]);
+  assert.equal(login.status, 7);
+  assert.match(login.stderr, /ws claude login personal-coldsmoke/, "its /login is mac-workspace's, never a Herdr staging folder");
+  const ex = s.cli(["auto-switch", "exclude", "tsv:personal"]);
+  assert.equal(ex.status, 7);
+  assert.match(ex.stderr, /claude-profiles\.tsv row/);
+  assert.equal(JSON.parse(s.read("accounts.json")).length, 0);
+});
+
+test("claude-profile-rows S1: one account per folder and per row name (a repeated name or folder keeps the first row)", () => {
+  const s = sandbox({ workspace: true });
+  accounts(s, [], null);
+  const a = profileDir(s, "one", "one@example.com");
+  const b = profileDir(s, "two", "two@example.com");
+  orgRows(s, [["p", "personal", a, "yes"], ["p", "personal", b, "no"], ["q", "cs", a, "no"]]);
+  const ids = JSON.parse(s.cli(["list", "--json"]).stdout).accounts.filter((x) => x.id.startsWith("tsv:")).map((x) => [x.id, x.configDir]);
+  assert.deepEqual(ids, [["tsv:p", a]]);
+});
+
+test("claude-profile-rows S2: personal at its limit auto-switches samirdeveloper96 -> coldsmoke, and back after the reset; cs and ag never move", () => {
+  const s = sandbox({ workspace: true });
+  const { dev, cold } = personalRows(s);
+  writeFileSync(join(s.state, "active.personal"), dev);
+  writeFileSync(join(s.state, "active.ag"), join(s.home, ".claude-profiles", "ag"));
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  seedUsage(s, { "tsv:personal": [97, 40], "tsv:personal-coldsmoke": [5, 5], "tsv:ag": [1, 1] });
+  let d = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
+  const personal = (x) => x.orgs.find((o) => o.org === "personal");
+  assert.deepEqual([personal(d).action, d.from, d.to], ["switch", "tsv:personal", "tsv:personal-coldsmoke"]);
+  assert.equal(s.read("active.personal"), cold);
+  assert.equal(s.read("active.ag"), join(s.home, ".claude-profiles", "ag"), "ag stays on its own row");
+  // The reset, in a box of its own (the switch above starts a detached usage
+  // read of its target that rewrites usage-state.json): coldsmoke fills up,
+  // samirdeveloper96 has room again, so personal goes back.
+  const b = sandbox({ workspace: true });
+  const back = personalRows(b);
+  writeFileSync(join(b.state, "active.personal"), back.cold);
+  b.cli(["settings", "set", "autoSwitch", "on"]);
+  seedUsage(b, { "tsv:personal": [3, 40], "tsv:personal-coldsmoke": [98, 20], "tsv:ag": [99, 1] });
+  d = JSON.parse(b.cli(["auto-switch", "check", "--json"]).stdout);
+  assert.deepEqual([personal(d).action, d.from, d.to], ["switch", "tsv:personal-coldsmoke", "tsv:personal"]);
+  assert.equal(b.read("active.personal"), back.dev);
+  assert.notEqual(d.orgs.find((o) => o.org === "ag").action, "switch", "ag at 99% stays: personal's samirdeveloper96 is never ag's");
+});
+
+test("claude-profile-rows S3: an adopted row serves only its own org, whatever its login's provider fuels (cs never gets personal's coldsmoke dir)", () => {
+  const s = sandbox({ workspace: true });
+  const { ag } = personalRows(s);
+  providerRows(s, [["coldsmoke", "coldsmoke", "cs,personal"], ["dev", "samirdeveloper96", "ag,personal"], ["use", "samiruseclaude", "ag,personal"]]);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  // ag at its limit: the only other ag-fueled dirs are personal rows, never ag's.
+  writeFileSync(join(s.state, "active.ag"), ag);
+  seedUsage(s, { "tsv:personal": [1, 1], "tsv:personal-coldsmoke": [1, 1], "tsv:ag": [99, 50] });
+  const d = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
+  assert.notEqual(d.orgs.find((o) => o.org === "ag").action, "switch", "no other ag row: ag stays put");
+  assert.equal(s.read("active.ag"), ag);
+  assert.equal(existsSync(join(s.state, "active.cs")), false, "cs never moved to coldsmoke's personal dir");
 });
