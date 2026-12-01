@@ -479,8 +479,8 @@ test("S1: the tsv's rows give each org its pool; a folder serves only its own ro
     "",
   ].join("\n"), env);
   assert.deepEqual(rows, [
-    { name: "cs", org: "cs", dir: "/Users/me/.claude" },
-    { name: "ag", org: "ag", dir: "/Users/me/.claude-profiles/ag" },
+    { name: "cs", org: "cs", dir: "/Users/me/.claude", isDefault: true },
+    { name: "ag", org: "ag", dir: "/Users/me/.claude-profiles/ag", isDefault: true },
     { name: "u", org: "ag", dir: "/abs/u/home" },
   ]);
   const accounts = [
@@ -518,6 +518,10 @@ test("S1: an org runs on its own file's account when it is in its pool, else on 
   assert.deepEqual(effectiveActives({ known, rows, orgDirs: { ag: "/u", personal: "/p", cs: "/p" }, env }), { none: "ag", cs: null, ag: "u", personal: "p" },
     "cs's file names an account outside its pool: ignored");
   assert.deepEqual(effectiveActives({ known: { active: "p", accounts }, rows, orgDirs: { cs: "" }, env }), { none: "p", cs: "default", ag: null, personal: "p" });
+  // local-215 S3: an org with no file whose global account is another org's runs on its default row's account.
+  const withDefaults = rows.map((r) => (r.name === "p" || r.name === "ag" || r.name === "cs" ? { ...r, isDefault: true } : r));
+  assert.deepEqual(effectiveActives({ known, rows: withDefaults, orgDirs: {}, env }), { none: "ag", cs: null, ag: "ag", personal: "p" },
+    "personal gets its default row, never the global ag dir; cs's ~/.claude row keeps the old rule");
 });
 
 // The sandbox's mac-workspace: harness/claude-profiles.tsv with these rows.
@@ -1118,4 +1122,147 @@ test("claude-profile-rows S3: an adopted row serves only its own org, whatever i
   assert.notEqual(d.orgs.find((o) => o.org === "ag").action, "switch", "no other ag row: ag stays put");
   assert.equal(s.read("active.ag"), ag);
   assert.equal(existsSync(join(s.state, "active.cs")), false, "cs never moved to coldsmoke's personal dir");
+});
+
+// ── One account, several orgs' dirs: one quota (claude-autoswitch-shared, local-215) ──
+// Samir 2026-12-01: "(a) never target an account at its limit (5h or weekly, any window);
+// (b) treat one account shared by several orgs dirs as one quota ... (c) keep a per-org
+// active/state ... (d) move a session back (or to any account with room)".
+
+const PICKS = await import(pathToFileURL(join(MOD, "cli/autoswitch.mjs")).href);
+const { pickOrgAutoSwitch } = PICKS;
+const unread = (id, email, extra = {}) => acct(id, "Max 5x", null, null, { email, usage: null, usageUpdatedAt: null, ...extra });
+
+test("local-215 S1: a target never read (no numbers of its own or of its login) is no target; at its limit on any window it is none either", () => {
+  let d = pickAutoSwitch(docOf("m1", acct("m1", "Max 5x", 100, 10), unread("never", "never@example.com")), { now: NOW });
+  assert.equal(d.action, "stay", "unknown numbers are not room");
+  for (const [session, weekly] of [[100, 10], [10, 100], [96, 0], [0, 95]]) {
+    d = pickAutoSwitch(docOf("m1", acct("m1", "Max 5x", 100, 10), acct("m2", "Max 5x", session, weekly)), { now: NOW });
+    assert.equal(d.action, "stay", `target at ${session}% 5h / ${weekly}% weekly`);
+  }
+  const spent = acct("m2", "Max 5x", 0, 0, { usage: { session: w(0), weekly: w(0), fable: null, monthly: { percent: 100, resetsAt: null } } });
+  assert.equal(pickAutoSwitch(docOf("m1", acct("m1", "Max 5x", 100, 10), spent), { now: NOW }).action, "stay", "monthly spend limit");
+});
+
+test("local-215 S1 S2: a target never read takes its login's numbers from another dir: full there, no target; room there, a target", () => {
+  const same = { email: "use@example.com", org: "use org" };
+  const twin = (session, weekly) => acct("twin", "Max 5x", session, weekly, same);
+  let d = pickAutoSwitch(docOf("m1", acct("m1", "Max 5x", 100, 10), unread("use", "use@example.com", { org: "use org" }), twin(0, 100)), { now: NOW });
+  assert.equal(d.action, "stay", "the login is at 100% weekly in its other dir");
+  // Pools hide the twin (another org's dir): its numbers still count.
+  const doc = docOf("m1", acct("m1", "Max 5x", 100, 10), unread("use", "use@example.com", { org: "use org" }), twin(0, 100));
+  d = pickOrgAutoSwitch(doc, { org: "ag", active: "m1", pool: new Set(["m1", "use"]), now: NOW });
+  assert.equal(d.action, "stay");
+  const room = docOf("m1", acct("m1", "Max 5x", 100, 10), unread("use", "use@example.com", { org: "use org" }), twin(5, 5));
+  d = pickOrgAutoSwitch(room, { org: "ag", active: "m1", pool: new Set(["m1", "use"]), now: NOW });
+  assert.deepEqual([d.action, d.to], ["switch", "use"]);
+});
+
+test("local-215 S2: the active dir's login at its limit in another org's dir (its own numbers stale) switches within the org's own pool", () => {
+  const dev = { email: "dev@example.com", org: "dev org" };
+  const doc = docOf("agdev",
+    acct("agdev", "Max 5x", 100, 2, dev),
+    acct("pdev", "Max 5x", 11, 2, { ...dev, usageUpdatedAt: NOW - 2 * HOUR }),
+    acct("pcold", "Max 5x", 14, 58, { email: "cold@example.com", org: "cold org" }));
+  const d = pickOrgAutoSwitch(doc, { org: "personal", active: "pdev", pool: new Set(["pdev", "pcold"]), now: NOW });
+  assert.deepEqual([d.action, d.from, d.to, d.window, d.percent], ["switch", "pdev", "pcold", "session", 100]);
+});
+
+// The live layout of 2026-12-01: samirdeveloper96 serves ag and personal,
+// samiruseclaude ag and personal, coldsmoke personal (and cs).
+function liveRows(s) {
+  accounts(s, [], null);
+  const dir = (n, email) => profileDir(s, n, email);
+  const d = {
+    ag: dir("ag", "samirdeveloper96@gmail.com"),
+    agUse: dir("ag-samiruseclaude", "samiruseclaude@gmail.com"),
+    dev: dir("samirdeveloper96", "samirdeveloper96@gmail.com"),
+    cold: dir("personal-coldsmoke-acct", "samir@coldsmoke.co"),
+    pUse: dir("personal-samiruseclaude", "samiruseclaude@gmail.com"),
+  };
+  orgRows(s, [
+    ["cs", "cs", join(s.home, ".claude"), "yes"],
+    ["ag", "ag", d.ag, "yes"],
+    ["ag-samiruseclaude", "ag", d.agUse, "no"],
+    ["personal", "personal", d.dev, "yes"],
+    ["personal-coldsmoke", "personal", d.cold, "no"],
+    ["personal-samiruseclaude", "personal", d.pUse, "no"],
+  ]);
+  providerRows(s, [["coldsmoke", "coldsmoke", "cs,personal"], ["samirdeveloper96", "samirdeveloper96", "ag,personal"], ["samiruseclaude", "samiruseclaude", "ag,personal"]]);
+  // profileDir names the org after the dir: one login, one Claude org.
+  for (const [p, email] of [[d.ag, "samirdeveloper96@gmail.com"], [d.dev, "samirdeveloper96@gmail.com"], [d.agUse, "samiruseclaude@gmail.com"], [d.pUse, "samiruseclaude@gmail.com"]]) {
+    writeFileSync(join(p, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: email, organizationName: "Org", organizationUuid: `${email.slice(0, 8)}-0000-4000-8000-000000000000`, organizationType: MAX } }));
+  }
+  return d;
+}
+
+// Usage numbers per id, any window: { id: { session, weekly } } (absent id: never read).
+function seedWindows(s, numbers) {
+  const now = Date.now();
+  const accounts = {};
+  for (const [id, win] of Object.entries(numbers)) {
+    const at = (p, h) => (p === undefined ? null : { percent: p, resetsAt: now + h * HOUR });
+    accounts[id] = {
+      usage: { session: at(win.session, 1), weekly: at(win.weekly, 48), fable: null, monthly: null },
+      credits: null, source: "fetch", usageUpdatedAt: now - MIN, checkedAt: now, error: null, errorDetail: null, needsSignIn: false,
+      failureStreak: 0, retryAt: null, liveAt: null, claim: null, login: null,
+    };
+  }
+  writeFileSync(join(s.state, "usage-state.json"), JSON.stringify({ version: 1, accounts }));
+}
+
+test("local-215 case 1: samirdeveloper96 at its 5h limit, global active ag's dir, no active.personal: personal moves to coldsmoke, ag stays (samiruseclaude full weekly), each org keeps its own record", () => {
+  const s = sandbox({ workspace: true });
+  const d = liveRows(s);
+  writeFileSync(join(s.state, "active"), d.ag);
+  writeFileSync(join(s.state, "active.ag"), d.ag);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  // personal's own dir was not read since: its login's numbers come from ag's dir.
+  seedWindows(s, { "tsv:ag": { session: 100, weekly: 2 }, "tsv:ag-samiruseclaude": { session: 0, weekly: 100 }, "tsv:personal-coldsmoke": { session: 14, weekly: 58 }, "tsv:personal-samiruseclaude": { session: 0, weekly: 100 } });
+  const r = s.cli(["auto-switch", "check", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  const org = (o) => out.orgs.find((x) => x.org === o);
+  assert.deepEqual([org("ag").action, org("ag").from], ["stay", "tsv:ag"], "ag's other account is at 100% weekly: never a target");
+  assert.deepEqual([org("personal").action, org("personal").from, org("personal").to], ["switch", "tsv:personal", "tsv:personal-coldsmoke"]);
+  assert.equal(s.read("active.personal"), d.cold);
+  assert.equal(s.read("active.ag"), d.ag);
+  assert.deepEqual(JSON.parse(s.read("auto-switch.ag.json")).state, "stuck");
+  assert.deepEqual([JSON.parse(s.read("auto-switch.personal.json")).state, JSON.parse(s.read("auto-switch.personal.json")).to], ["switched", "tsv:personal-coldsmoke"]);
+});
+
+test("local-215 case 2: ag never moves onto samiruseclaude at 100% weekly (its ag dir never read), and moves back once samirdeveloper96 resets", () => {
+  const s = sandbox({ workspace: true });
+  const d = liveRows(s);
+  writeFileSync(join(s.state, "active.ag"), d.ag);
+  s.cli(["settings", "set", "autoSwitch", "on"]);
+  seedWindows(s, { "tsv:ag": { session: 100, weekly: 2 }, "tsv:personal-samiruseclaude": { session: 0, weekly: 100 }, "tsv:personal-coldsmoke": { session: 1, weekly: 1 } });
+  let out = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
+  assert.equal(out.orgs.find((x) => x.org === "ag").action, "stay");
+  assert.equal(s.read("active.ag"), d.ag);
+  // Moved there earlier (by hand, or before this fix); samirdeveloper96's 5h window reset.
+  const b = sandbox({ workspace: true });
+  const e = liveRows(b);
+  writeFileSync(join(b.state, "active.ag"), e.agUse);
+  b.cli(["settings", "set", "autoSwitch", "on"]);
+  seedWindows(b, { "tsv:ag": { session: 3, weekly: 2 }, "tsv:personal-samiruseclaude": { session: 0, weekly: 100 } });
+  out = JSON.parse(b.cli(["auto-switch", "check", "--json"]).stdout);
+  const ag = out.orgs.find((x) => x.org === "ag");
+  assert.deepEqual([ag.action, ag.from, ag.to, ag.window], ["switch", "tsv:ag-samiruseclaude", "tsv:ag", "weekly"]);
+  assert.equal(b.read("active.ag"), e.ag);
+});
+
+test("local-215 S4: a session on a login full in another org's dir moves to its org's account with room; none moves onto a full one", () => {
+  const { pickSessionMoves } = PICKS;
+  const dev = { email: "dev@example.com", org: "dev org" };
+  const doc = docOf("agdev",
+    acct("agdev", "Max 5x", 100, 2, dev),
+    acct("pdev", "Max 5x", null, null, { ...dev, usage: null, usageUpdatedAt: null }),
+    acct("pcold", "Max 5x", 14, 58, { email: "cold@example.com", org: "cold org" }),
+    acct("puse", "Max 5x", 0, 100, { email: "use@example.com", org: "use org" }));
+  const sessions = [{ terminal: "t1", account: "pdev", org: "personal" }];
+  let moves = pickSessionMoves(doc, { sessions, actives: { personal: "pcold" }, now: NOW });
+  assert.deepEqual(moves.map((m) => [m.org, m.from, m.to, m.terminals.join()]), [["personal", "pdev", "pcold", "t1"]]);
+  moves = pickSessionMoves(doc, { sessions, actives: { personal: "puse" }, now: NOW });
+  assert.deepEqual(moves, [], "never onto an account at its weekly limit");
 });

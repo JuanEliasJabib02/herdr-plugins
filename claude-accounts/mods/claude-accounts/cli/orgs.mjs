@@ -57,15 +57,17 @@ export const orgActiveFile = (org) => `${FILES.active}.${org}`;
 
 const expand = (dir, env) => (dir === "~" ? userHome(env) : dir.startsWith("~/") ? join(userHome(env), dir.slice(2)) : dir);
 
-// Parses the tsv text: [{ name, org, dir }], dirs with ~ expanded. Comments,
-// the header and rows of an unknown org are skipped.
+// Parses the tsv text: [{ name, org, dir }], dirs with ~ expanded, plus
+// `isDefault: true` on a row whose default column is yes (the org's own
+// account, local-215). Comments, the header and rows of an unknown org are
+// skipped.
 export function parseProfiles(text, env = process.env) {
   const rows = [];
   for (const line of String(text).split("\n")) {
     if (!line.trim() || line.startsWith("#")) continue;
-    const [name, org, dir] = line.split("\t").map((s) => (s ?? "").trim());
+    const [name, org, dir, isDefault] = line.split("\t").map((s) => (s ?? "").trim());
     if (!name || !dir || !ORGS.includes(org)) continue;
-    rows.push({ name, org, dir: expand(dir, env) });
+    rows.push({ name, org, dir: expand(dir, env), ...(isDefault === "yes" ? { isDefault: true } : {}) });
   }
   return rows;
 }
@@ -209,14 +211,27 @@ export async function readOrgActives(home) {
 
 const idOfDir = (dir, accounts) => (dir === "" ? "default" : (accounts.find((a) => !a.isDefault && a.configDir === dir)?.id ?? null));
 
+// The account of an org's default tsv row (`default yes`), or null. Never
+// System default (~/.claude, cs's row): it keeps the rule above (cs's pool is
+// that one account, nothing to switch to).
+function defaultOf(org, accounts, rows, env) {
+  const row = Array.isArray(rows) ? rows.find((r) => r.org === org && r.isDefault) : null;
+  return row ? (accounts.find((a) => !a.isDefault && a.configDir === row.dir)?.id ?? null) : null;
+}
+
 // The account each org's Claudes start on (the pure rule above):
 // { cs: id | null, ag: ..., personal: ..., none: <global active> }.
+// local-215 S3: an org with no file of its own whose global account is not in
+// its pool runs on its default row's account, as the mac-workspace shim does:
+// it has an active account, so it switches when that one fills up (personal
+// had none while the global account was ag's dir, and never switched).
 export function effectiveActives({ known, rows, orgDirs, env = process.env }) {
   const out = { none: known.active };
   for (const org of ORGS) {
     const pool = poolOf(org, known.accounts, rows, env);
     const own = orgDirs[org] === undefined ? null : idOfDir(orgDirs[org], known.accounts);
-    out[org] = own && pool.has(own) ? own : pool.has(known.active) ? known.active : null;
+    const def = defaultOf(org, known.accounts, rows, env);
+    out[org] = own && pool.has(own) ? own : pool.has(known.active) ? known.active : def && pool.has(def) ? def : null;
   }
   return out;
 }

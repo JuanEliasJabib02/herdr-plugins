@@ -122,8 +122,31 @@ function withSameLogin(active, def, now) {
 
 const sameLogin = (a, b) => sameEmail(a.email, b.email) && (a.org ?? null) === (b.org ?? null);
 
+// One login, one quota (local-215 S2, Samir 2026-12-01: "treat one account shared by several
+// orgs dirs as one quota"): mac-workspace runs one Claude login in several dirs (ag's and
+// personal's samirdeveloper96), each read on its own. Every account takes the freshest numbers
+// any account of its login has, so a limit hit in one org's dir is a limit in every org's dir.
+// Its own sign-in state stays its own (the login in its folder is what Claude runs on).
+const hasRead = (a) => isNumber(a?.usageUpdatedAt) && a.usageUpdatedAt > 0;
+export function withLoginNumbers(accounts) {
+  return accounts.map((a) => {
+    if (a.signedInAs || !a.email) return a;
+    let best = hasRead(a) ? a : null;
+    for (const b of accounts) {
+      if (b === a || b.signedInAs || !hasRead(b) || !sameLogin(a, b)) continue;
+      if (!best || b.usageUpdatedAt > best.usageUpdatedAt) best = b;
+    }
+    if (!best || best === a) return a;
+    return { ...a, usage: best.usage, usageUpdatedAt: best.usageUpdatedAt, error: best.error ?? null };
+  });
+}
+
+// Numbers it was ever read with, by itself or its login (local-215 S1, "never target an
+// account at its limit"): one never read is no target, since nothing says it has room.
+const isKnown = (a) => hasRead(a) || WINDOWS.some((k) => isNumber(a?.usage?.[k]?.percent));
+
 export function pickAutoSwitch(doc, { now = Date.now(), line = SWITCH_LINE, excluded = [], teamSeats = false } = {}) {
-  const accounts = Array.isArray(doc?.accounts) ? doc.accounts : [];
+  const accounts = withLoginNumbers(Array.isArray(doc?.accounts) ? doc.accounts : []);
   const def = accounts.find((a) => a.isDefault) ?? null;
   const active = withSameLogin(accounts.find((a) => a.id === doc?.active) ?? null, def, now);
   if (!active) return { action: "none", reason: "noActive" };
@@ -138,7 +161,7 @@ export function pickAutoSwitch(doc, { now = Date.now(), line = SWITCH_LINE, excl
   let best = null;
   for (const a of accounts) {
     if (a.id === active.id || a.isDefault || sameLogin(a, active)) continue;
-    if (!isAutoSwitchEligible(a, { excluded, teamSeats }) || !isSignedIn(a)) continue;
+    if (!isAutoSwitchEligible(a, { excluded, teamSeats }) || !isSignedIn(a) || !isKnown(a)) continue;
     const room = line - tightest(withoutPastWindows(a, now)).percent;
     const fresh = isFresh(a, now);
     if (room > 0 && (!best || room > best.room || (room === best.room && fresh && !best.fresh))) best = { id: a.id, room, fresh };
@@ -153,6 +176,7 @@ const recordPath = (home) => join(home, FILES.autoSwitch);
 // switched, absent when the switch is global (no claude-profiles.tsv).
 async function record(home, decision, now, org) {
   const tag = org ? { org } : {};
+  if (org) await recordOrg(home, decision, now, org);
   if (decision.action === "switch") {
     await withLock(home, () => writeAtomic(recordPath(home), render({
       state: "switched", ...tag, from: decision.from, to: decision.to, at: now, window: decision.window, percent: decision.percent,
@@ -171,11 +195,35 @@ async function record(home, decision, now, org) {
   }
 }
 
+// Each org's own state (local-215 S3, "keep a per-org active/state (no single global stuck
+// state blocking other orgs)"): auto-switch.<org>.json, rewritten only when it changes. An
+// org back under the line clears its "stuck" (state "ok"). auto-switch.json stays the latest
+// event, which the footer's toast tells.
+export const orgRecordFile = (org) => `auto-switch.${org}.json`;
+
+async function recordOrg(home, decision, now, org) {
+  const path = join(home, orgRecordFile(org));
+  await withLock(home, async () => {
+    const old = await readJson(path).catch(() => null);
+    let next = null;
+    if (decision.action === "switch") {
+      next = { state: "switched", org, from: decision.from, to: decision.to, at: now, window: decision.window, percent: decision.percent };
+    } else if (decision.action === "stay") {
+      const same = old?.state === "stuck" && old.from === decision.from && old.window === decision.window && old.resetsAt === decision.resetsAt;
+      if (!same) next = { state: "stuck", org, from: decision.from, at: now, window: decision.window, percent: decision.percent, resetsAt: decision.resetsAt };
+    } else if (decision.reason === "underLine" && old?.state === "stuck") {
+      next = { state: "ok", org, at: now };
+    }
+    if (next) await writeAtomic(path, render(next));
+  });
+}
+
 // One org's decision: its pool (plus System default, whose numbers the same
 // login borrows) and its own active account.
 export function pickOrgAutoSwitch(doc, { org, active, pool, ...options }) {
   if (!active) return { action: "none", reason: "noActive" };
-  const accounts = (doc?.accounts ?? []).filter((a) => a.isDefault || pool.has(a.id));
+  // The login's numbers first, from every dir (another org's too), then the pool.
+  const accounts = withLoginNumbers(doc?.accounts ?? []).filter((a) => a.isDefault || pool.has(a.id));
   return pickAutoSwitch({ ...doc, active, accounts }, { ...options, teamSeats: org === "personal" });
 }
 
@@ -201,7 +249,7 @@ function atLine(a, now, line) {
 }
 
 export function pickSessionMoves(doc, { sessions, actives, pinned = new Set(), now = Date.now(), line = SWITCH_LINE }) {
-  const accounts = Array.isArray(doc?.accounts) ? doc.accounts : [];
+  const accounts = withLoginNumbers(Array.isArray(doc?.accounts) ? doc.accounts : []);
   const def = accounts.find((a) => a.isDefault) ?? null;
   const byId = (id) => accounts.find((a) => a.id === id) ?? null;
   const loginOf = (id) => {

@@ -207,7 +207,10 @@ the same files and run the same commands: see [CONTRACT.md](CONTRACT.md).
   org's transcripts. With a table of no rows, `providers.tsv` alone places
   each login, as before. `active.<org>` in the state folder (the `active` file's
   format) is that org's account; an org with none, or one naming an account
-  outside its pool, follows the global `active` when it is in the pool.
+  outside its pool, follows the global `active` when it is in the pool, else
+  runs on its `default yes` row's account (local-215: personal had no file
+  while the global account was ag's folder, so it had no account and never
+  switched). System default keeps the old rule.
   - Each row of that table is an account too, in place (claude-profile-rows,
     Samir 2026-11-30): id `tsv:<row name>`, its config folder as-is (never
     copied, provisioned, linked into or deleted; `remove` refuses it: drop the
@@ -223,7 +226,17 @@ the same files and run the same commands: see [CONTRACT.md](CONTRACT.md).
     was the account that filled up, and so do the terminals outside every
     org and the orgs with no file of their own. A pinned org
     (`group-accounts`) never switches. `auto-switch.json` names the org, and
-    so does the toast ("ag switched to … automatically").
+    so does the toast ("ag switched to … automatically"). Each org also
+    keeps its own state in `auto-switch.<org>.json` (`switched`, `stuck`, or
+    `ok` once it is back under the line), so one org stuck says nothing
+    about another.
+  - One login, one quota (local-215): mac-workspace runs one Claude login in
+    several orgs' folders (samirdeveloper96 in ag's and personal's). Every
+    account takes the freshest numbers any account of its login has, so
+    when that login hits its limit in one org's folder, every org using it
+    switches within its own pool. A target is never at the line on any
+    window (5-hour, weekly, monthly spend), and one never read, by itself or
+    by its login elsewhere, is no target: nothing says it has room.
   - A Claude running on an account that is no org's active one (System
     default's `~/.claude`, a `/login` by hand) is checked too: when that
     login is at the line or its spend limit, the terminal restarts on its
@@ -446,6 +459,7 @@ overwritten.
 | `active` | the active account's config folder, the exact string; empty for System default |
 | `settings.json` | the switch setting (`ask`, `restart` or `keep`), `remoteControl` and `autoSwitch` (`on` or `off`) |
 | `auto-switch.json` | the automatic switch's last word: `switched` (from, to, window, percent) or `stuck` (no account had room) |
+| `auto-switch.<org>.json` | that org's own state: `switched`, `stuck`, or `ok` once back under the line |
 | `accounts.v1.json` | what other plugins read: every account with its usage ([CONTRACT.md](CONTRACT.md)) |
 | `usage-state.json` | when each account was fetched, its last data, the login that data was read from, and its failures |
 | `restart.json` | the queued restarts and `resume` jobs, with their progress |
