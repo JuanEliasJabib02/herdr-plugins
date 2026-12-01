@@ -202,6 +202,16 @@ function sandbox({ workspace = false } = {}) {
 // Saved accounts, each signed in with its plan, and fresh numbers that
 // aren't due: [{ id, type, tier?, session, weekly }].
 function accounts(s, list, active) {
+  const { registry, usage } = sandboxAccounts(s, list);
+  writeFileSync(join(s.state, "accounts.json"), JSON.stringify(registry));
+  writeFileSync(join(s.state, "active"), registry.find((r) => r.id === active)?.configDir ?? "");
+  writeFileSync(join(s.state, "settings.json"), JSON.stringify({ switchMode: "keep" }));
+  writeFileSync(join(s.state, "usage-state.json"), JSON.stringify({ version: 1, accounts: usage }));
+  return Object.fromEntries(registry.map((r) => [r.id, r.configDir]));
+}
+
+// Each account's folder, registry entry and usage numbers.
+function sandboxAccounts(s, list) {
   const now = Date.now();
   const registry = [];
   const usage = {};
@@ -220,11 +230,7 @@ function accounts(s, list, active) {
       failureStreak: 0, retryAt: null, liveAt: null, claim: null, login: { email, orgUuid },
     };
   }
-  writeFileSync(join(s.state, "accounts.json"), JSON.stringify(registry));
-  writeFileSync(join(s.state, "active"), registry.find((r) => r.id === active)?.configDir ?? "");
-  writeFileSync(join(s.state, "settings.json"), JSON.stringify({ switchMode: "keep" }));
-  writeFileSync(join(s.state, "usage-state.json"), JSON.stringify({ version: 1, accounts: usage }));
-  return Object.fromEntries(registry.map((r) => [r.id, r.configDir]));
+  return { registry, usage };
 }
 
 const M1 = "11111111-1111-4111-8111-111111111111";
@@ -461,7 +467,7 @@ test("S5: an active pay-per-use account: the card, the footer and the popover sa
 const ORGS_MJS = pathToFileURL(join(MOD, "cli/orgs.mjs")).href;
 const { parseProfiles, parseProviders, poolOf, orgOfCwd, effectiveActives } = await import(ORGS_MJS);
 
-test("S1: the tsv's rows give each org its pool; personal is every listed account and System default", () => {
+test("S1: the tsv's rows give each org its pool; a folder serves only its own row's org (personal gets no cs or ag dir)", () => {
   const env = { HOME: "/Users/me" };
   const rows = parseProfiles([
     "name\torg\tdir\tdefault",
@@ -485,7 +491,7 @@ test("S1: the tsv's rows give each org its pool; personal is every listed accoun
   ];
   assert.deepEqual([...poolOf("cs", accounts, rows, env)], ["default"]);
   assert.deepEqual([...poolOf("ag", accounts, rows, env)], ["a1", "a2"]);
-  assert.deepEqual([...poolOf("personal", accounts, rows, env)], ["default", "a1", "a2"], "an unlisted folder is no one's");
+  assert.deepEqual([...poolOf("personal", accounts, rows, env)], [], "no personal row: cs's and ag's dirs are not personal's, an unlisted folder no one's");
 });
 
 test("S1: a terminal's org is the first folder under the workspace root, the org folder itself included; anything else has none", async () => {
@@ -507,7 +513,8 @@ test("S1: an org runs on its own file's account when it is in its pool, else on 
   const accounts = [{ id: "default", isDefault: true }, { id: "ag", configDir: "/ag" }, { id: "u", configDir: "/u" }, { id: "p", configDir: "/p" }];
   const env = { HOME: "/h" };
   const known = { active: "ag", accounts };
-  assert.deepEqual(effectiveActives({ known, rows, orgDirs: {}, env }), { none: "ag", cs: null, ag: "ag", personal: "ag" });
+  assert.deepEqual(effectiveActives({ known, rows, orgDirs: {}, env }), { none: "ag", cs: null, ag: "ag", personal: null },
+    "the global account is ag's dir: personal never runs on it");
   assert.deepEqual(effectiveActives({ known, rows, orgDirs: { ag: "/u", personal: "/p", cs: "/p" }, env }), { none: "ag", cs: null, ag: "u", personal: "p" },
     "cs's file names an account outside its pool: ignored");
   assert.deepEqual(effectiveActives({ known: { active: "p", accounts }, rows, orgDirs: { cs: "" }, env }), { none: "p", cs: "default", ag: null, personal: "p" });
@@ -549,19 +556,19 @@ test("S1: per org, the ag account at 96% moves to the other ag account, never to
   assert.equal(again.action, "none");
 });
 
-test("S1: personal runs on any account, a cs or ag one too; its switch leaves cs and ag where they are; a pinned org never switches", () => {
+test("S1: personal switches only within its own rows, never to an ag dir with more room; ag stays where it is; a pinned org never switches", () => {
   const s = sandbox({ workspace: true });
   const dirs = accounts(s, [
     { id: AG1, type: MAX, session: 10, weekly: 10 },
     { id: AG2, type: MAX, session: 20, weekly: 20 },
     { id: P1, type: MAX, session: 97, weekly: 30 },
   ], AG1);
-  orgRows(s, [["ag", "ag", dirs[AG1], "yes"], ["u", "ag", dirs[AG2], "no"], ["p", "personal", dirs[P1], "no"]]);
+  orgRows(s, [["ag", "ag", dirs[AG1], "yes"], ["p2", "personal", dirs[AG2], "no"], ["p", "personal", dirs[P1], "no"]]);
   writeFileSync(join(s.state, "active.personal"), dirs[P1]);
   s.cli(["settings", "set", "autoSwitch", "on"]);
   const d = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
-  assert.deepEqual([d.action, d.from, d.to], ["switch", P1, AG1], "an ag account is personal's too, the one with the most room");
-  assert.equal(s.read("active.personal"), dirs[AG1]);
+  assert.deepEqual([d.action, d.from, d.to], ["switch", P1, AG2], "personal's other row, though ag's AG1 has more room");
+  assert.equal(s.read("active.personal"), dirs[AG2]);
   assert.equal(s.read("active"), dirs[AG1], "the global account was AG1 already");
   assert.equal(existsSync(join(s.state, "active.ag")), false, "ag untouched");
   assert.equal(JSON.parse(s.read("auto-switch.json")).org, "personal");
@@ -591,7 +598,7 @@ test("S1: `use` by hand sets every org whose pool has the account, and leaves th
   r = s.cli(["use", AG2, "--json"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(s.read("active.ag"), dirs[AG2]);
-  assert.equal(s.read("active.personal"), dirs[AG2]);
+  assert.equal(s.read("active.personal"), dirs[P1], "AG2 is ag's dir: personal stays on P1");
 });
 
 // ── Pools from mac-workspace's providers.tsv (autoswitch-providers, local-165) ──
@@ -607,24 +614,44 @@ const COLD = "coldcold-4444-4444-8444-444444444444"; // login "cold", like colds
 const DEV = "devvdevv-5555-4555-8555-555555555555"; // login "devv", like samirdeveloper96: ag,personal
 const USE = "useeusee-6666-4666-8666-666666666666"; // login "usee", like samiruseclaude: ag,personal
 const PROVIDERS = [["coldsmoke", "cold", "cs,personal"], ["dev", "devv", "ag,personal"], ["use", "usee", "ag,personal"]];
+const AGD = "devvag00-8888-4888-8888-888888888888"; // ag's own dir on the devv login
+const AGU = "useeag00-9999-4999-8999-999999999999"; // ag's own dir on the usee login
 
-test("local-165: providers.tsv gives each org its pool by login, wherever the folder is; cs and ag never mix", () => {
-  const rows = [{ name: "ag", org: "ag", dir: "/h/.claude-profiles/ag" }];
-  rows.providers = parseProviders(["name\tlogin\torgs", "# c", "coldsmoke\tcoldsmoke\tcs,personal", "dev\tDev96\tag,personal",
-    "both\tboth\tcs,ag,personal", "odd\todd\tnowhere", ""].join("\n"));
-  assert.deepEqual(rows.providers.map((p) => [p.login, p.orgs]), [["coldsmoke", ["cs", "personal"]], ["dev96", ["ag", "personal"]],
-    ["both", ["personal"]], ["odd", []]], "a row naming cs and ag serves only personal");
+// Adds accounts to a sandbox accounts() already filled.
+function accountsMore(s, list) {
+  const registry = JSON.parse(s.read("accounts.json"));
+  const usage = JSON.parse(s.read("usage-state.json"));
+  const fresh = sandboxAccounts(s, list);
+  writeFileSync(join(s.state, "accounts.json"), JSON.stringify([...registry, ...fresh.registry]));
+  writeFileSync(join(s.state, "usage-state.json"), JSON.stringify({ ...usage, accounts: { ...usage.accounts, ...fresh.usage } }));
+  return Object.fromEntries(fresh.registry.map((r) => [r.id, r.configDir]));
+}
+
+test("local-165 + pools: each org's pool is its tsv rows whose login its provider allows (Samir: \"ag usa samireveloper96 y samiruseclaue, personal usa las 3, y cs de cs\")", () => {
   const env = { HOME: "/h" };
+  const rows = parseProfiles(["cs\tcs\t~/.claude\tyes", "ag\tag\t~/.claude-profiles/ag\tyes", "ag-use\tag\t~/.claude-profiles/ag-use\tno",
+    "personal\tpersonal\t~/.claude-profiles/samirdeveloper96\tyes", "personal-use\tpersonal\t~/.claude-profiles/personal-use\tno",
+    "personal-cold\tpersonal\t~/.claude-profiles/personal-cold\tno"].join("\n"), env);
+  rows.providers = parseProviders(["name\tlogin\torgs", "# c", "coldsmoke\tcoldsmoke\tcs,personal", "dev\tDev96\tag,personal",
+    "use\tuseclaude\tag,personal", "both\tboth\tcs,ag,personal", "odd\todd\tnowhere", ""].join("\n"));
+  assert.deepEqual(rows.providers.map((p) => [p.login, p.orgs]), [["coldsmoke", ["cs", "personal"]], ["dev96", ["ag", "personal"]],
+    ["useclaude", ["ag", "personal"]], ["both", ["personal"]], ["odd", []]], "a row naming cs and ag serves only personal");
   const accounts = [
     { id: "default", isDefault: true, email: "dev@coldsmoke.co", configDir: null },
-    { id: "cold", email: "dev@coldsmoke.co", configDir: "/herdr/cold/home" },
-    { id: "dev", email: "dev96@gmail.com", configDir: "/h/.claude-profiles/ag" },
-    { id: "both", email: "both@x.io", configDir: "/herdr/both/home" },
-    { id: "stranger", email: "who@gmail.com", configDir: "/h/.claude-profiles/ag" },
+    { id: "herdr-cold", email: "dev@coldsmoke.co", configDir: "/herdr/cold/home" },
+    { id: "herdr-use", email: "useclaude@gmail.com", configDir: "/herdr/use/home" },
+    { id: "ag-dev", email: "dev96@gmail.com", configDir: "/h/.claude-profiles/ag" },
+    { id: "ag-use", email: "useclaude@gmail.com", configDir: "/h/.claude-profiles/ag-use" },
+    { id: "p-dev", email: "dev96@gmail.com", configDir: "/h/.claude-profiles/samirdeveloper96" },
+    { id: "p-use", email: "useclaude@gmail.com", configDir: "/h/.claude-profiles/personal-use" },
+    { id: "p-cold", email: "dev@coldsmoke.co", configDir: "/h/.claude-profiles/personal-cold" },
   ];
-  assert.deepEqual([...poolOf("cs", accounts, rows, env)], ["default", "cold"]);
-  assert.deepEqual([...poolOf("ag", accounts, rows, env)], ["dev"], "a login no row names is no org's, even in ag's dir");
-  assert.deepEqual([...poolOf("personal", accounts, rows, env)], ["default", "cold", "dev", "both"]);
+  assert.deepEqual([...poolOf("cs", accounts, rows, env)], ["default"], "cs: only its coldsmoke dir");
+  assert.deepEqual([...poolOf("ag", accounts, rows, env)], ["ag-dev", "ag-use"], "ag: samirdeveloper96 and samiruseclaude, its own dirs");
+  assert.deepEqual([...poolOf("personal", accounts, rows, env)], ["p-dev", "p-use", "p-cold"], "personal: the three, its own dirs");
+  const wrong = [{ id: "cold-in-ag", email: "dev@coldsmoke.co", configDir: "/h/.claude-profiles/ag-use" },
+    { id: "stranger", email: "who@gmail.com", configDir: "/h/.claude-profiles/ag" }];
+  assert.deepEqual([...poolOf("ag", wrong, rows, env)], [], "an ag dir holding coldsmoke's login, or a login no provider names, is no org's");
 });
 
 test("local-165 judgment: an email naming two providers (local part one, domain another) serves only the orgs both allow, whatever the row order", () => {
@@ -652,23 +679,22 @@ test("local-165: personal at its limit on both ag,personal logins falls back to 
     { id: USE, type: MAX, session: 10, weekly: 100 },
     { id: COLD, type: MAX, session: 6, weekly: 20 },
   ], DEV);
-  // The profile rows name none of these folders (Herdr's own homes): only providers.tsv places them.
-  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  // ag's own dirs on the same two logins (devv, usee): AGD at its limit, AGU full for the week.
+  Object.assign(dirs, accountsMore(s, [{ id: AGD, type: MAX, session: 99, weekly: 40 }, { id: AGU, type: MAX, session: 5, weekly: 100 }]));
+  orgRows(s, [["personal", "personal", dirs[DEV], "yes"], ["p-use", "personal", dirs[USE], "no"], ["p-cold", "personal", dirs[COLD], "no"],
+    ["ag", "ag", dirs[AGD], "yes"], ["ag-use", "ag", dirs[AGU], "no"]]);
   providerRows(s, PROVIDERS);
   writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
-  writeFileSync(join(s.state, "active.ag"), dirs[DEV]);
-  writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
+  writeFileSync(join(s.state, "active.ag"), dirs[AGD]);
   s.cli(["settings", "set", "autoSwitch", "on"]);
   const check = s.cli(["auto-switch", "check", "--json"]);
   assert.equal(check.status, 0, check.stderr);
   const d = JSON.parse(check.stdout);
   const by = Object.fromEntries(d.orgs.map((x) => [x.org, x]));
   assert.deepEqual([by.personal.action, by.personal.from, by.personal.to], ["switch", DEV, COLD], "personal falls back to coldsmoke");
-  assert.deepEqual([by.ag.action, by.ag.from], ["stay", DEV], "ag never gets coldsmoke, even with room");
-  assert.equal(by.cs.action, "none", "cs is under the line");
+  assert.deepEqual([by.ag.action, by.ag.from], ["stay", AGD], "ag never gets coldsmoke or personal's dirs, even with room");
   assert.equal(s.read("active.personal"), dirs[COLD]);
-  assert.equal(s.read("active.ag"), dirs[DEV]);
-  assert.equal(s.read("active.cs"), dirs[COLD]);
+  assert.equal(s.read("active.ag"), dirs[AGD]);
 });
 
 test("local-165 S8: personal may move onto and off a Team seat with 5h/weekly windows; any other org, or a Team with no windows, never", () => {
@@ -697,10 +723,12 @@ test("local-165 S8: personal at its limit falls back to coldsmoke's Team seat; c
     { id: COLD, type: TEAM, session: 99, weekly: 20 },
     { id: COLD2, type: TEAM, session: 6, weekly: 20 },
   ], DEV);
-  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  Object.assign(dirs, accountsMore(s, [{ id: AGD, type: MAX, session: 100, weekly: 40 }]));
+  orgRows(s, [["personal", "personal", dirs[DEV], "yes"], ["p-use", "personal", dirs[USE], "no"], ["p-cold", "personal", dirs[COLD2], "no"],
+    ["cs", "cs", dirs[COLD], "yes"], ["ag", "ag", dirs[AGD], "yes"]]);
   providerRows(s, [...PROVIDERS, ["coldsmoke2", "cold", "cs,personal"]]);
   writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
-  writeFileSync(join(s.state, "active.ag"), dirs[DEV]);
+  writeFileSync(join(s.state, "active.ag"), dirs[AGD]);
   writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
   s.cli(["settings", "set", "autoSwitch", "on"]);
   const check = s.cli(["auto-switch", "check", "--json"]);
@@ -708,10 +736,11 @@ test("local-165 S8: personal at its limit falls back to coldsmoke's Team seat; c
   const by = Object.fromEntries(JSON.parse(check.stdout).orgs.map((x) => [x.org, x]));
   assert.deepEqual([by.personal.action, by.personal.to], ["switch", COLD2], "personal takes the Team seat with room");
   assert.deepEqual([by.cs.action, by.cs.reason], ["none", "notSubscription"], "cs never auto-switches between Team seats");
-  assert.deepEqual([by.ag.action, by.ag.from], ["stay", DEV], "ag never gets coldsmoke");
+  assert.equal(by.ag.from, AGD, "ag never gets coldsmoke");
+  assert.notEqual(by.ag.action, "switch");
   assert.equal(s.read("active.personal"), dirs[COLD2]);
   assert.equal(s.read("active.cs"), dirs[COLD]);
-  assert.equal(s.read("active.ag"), dirs[DEV]);
+  assert.equal(s.read("active.ag"), dirs[AGD]);
 });
 
 test("local-165: cs at its limit never gets an ag,personal login, whatever its room", () => {
@@ -720,7 +749,7 @@ test("local-165: cs at its limit never gets an ag,personal login, whatever its r
     { id: COLD, type: MAX, session: 99, weekly: 20 },
     { id: DEV, type: MAX, session: 0, weekly: 0 },
   ], COLD);
-  orgRows(s, [["personal", "personal", join(s.box, "profiles", "personal"), "yes"]]);
+  orgRows(s, [["cs", "cs", dirs[COLD], "yes"], ["personal", "personal", dirs[DEV], "yes"]]);
   providerRows(s, PROVIDERS);
   writeFileSync(join(s.state, "active.cs"), dirs[COLD]);
   writeFileSync(join(s.state, "active.personal"), dirs[DEV]);
@@ -729,10 +758,11 @@ test("local-165: cs at its limit never gets an ag,personal login, whatever its r
   const cs = d.orgs.find((x) => x.org === "cs");
   assert.deepEqual([cs.action, cs.from], ["stay", COLD]);
   assert.equal(s.read("active.cs"), dirs[COLD]);
-  // `use` by hand sets only the orgs whose providers allow it.
+  // `use` by hand sets only the org of the account's row.
   assert.equal(s.cli(["use", DEV, "--json"]).status, 0);
   assert.equal(s.read("active.cs"), dirs[COLD], "an ag,personal login never becomes cs's");
-  assert.equal(s.read("active.ag"), dirs[DEV]);
+  assert.equal(s.read("active.personal"), dirs[DEV]);
+  assert.equal(existsSync(join(s.state, "active.ag")), false, "personal's dir is not ag's, though its login may fuel ag");
 });
 
 test("S3: the toast of a per-org switch names the org; a global one reads as before", () => {
@@ -846,13 +876,14 @@ esac
 
 test("local-39 review: a check that switched an org leaves that switch's terminals to it: no second move in the same poll", () => {
   const s = sandbox({ workspace: true });
-  const dirs = accounts(s, [{ id: P1, type: MAX, session: 97, weekly: 30 }, { id: AG1, type: MAX, session: 10, weekly: 10 }], P1);
-  orgRows(s, [["ag", "ag", dirs[AG1], "yes"], ["p", "personal", dirs[P1], "yes"]]);
+  const dirs = accounts(s, [{ id: P1, type: MAX, session: 97, weekly: 30 }, { id: AG1, type: MAX, session: 10, weekly: 10 },
+    { id: AG2, type: MAX, session: 20, weekly: 20 }], P1);
+  orgRows(s, [["ag", "ag", dirs[AG1], "yes"], ["p", "personal", dirs[P1], "yes"], ["p2", "personal", dirs[AG2], "no"]]);
   claudeIn(s, dirs[P1]);
   s.cli(["settings", "set", "autoSwitch", "on"]);
   s.cli(["settings", "set", "switchMode", "ask"]);
   const d = JSON.parse(s.cli(["auto-switch", "check", "--json"]).stdout);
-  assert.deepEqual([d.action, d.org ?? d.orgs.find((x) => x.action === "switch").org, d.to], ["switch", "personal", AG1]);
+  assert.deepEqual([d.action, d.org ?? d.orgs.find((x) => x.action === "switch").org, d.to], ["switch", "personal", AG2]);
   assert.equal(d.sessions, undefined, "the org switch's own afterUse moves t10h");
 });
 

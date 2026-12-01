@@ -197,9 +197,15 @@ the same files and run the same commands: see [CONTRACT.md](CONTRACT.md).
     one, so two runs at once switch once.
 - **One active account per org.** With mac-workspace's
   `harness/claude-profiles.tsv` (`name<TAB>org<TAB>dir<TAB>default`), each
-  org has its own pool and its own active account: cs and ag the accounts of
-  their rows (by config folder; System default is `~/.claude`), personal
-  every listed account and System default, as the launcher allows. `active.<org>` in the state folder (the `active` file's
+  org has its own pool and its own active account: the accounts whose config
+  folder is one of that org's rows (System default is `~/.claude`), and with
+  `harness/providers.tsv` only those whose login's provider may fuel the org
+  (pools, Samir 2026-12-01: "ag usa samireveloper96 y samiruseclaue, personal
+  usa las 3, y cs de cs"). A folder no row lists, like Herdr's own account
+  homes (their links point at `~/.claude`), is in no org's pool, and no org
+  ever gets another org's folder: a switch into it would resume on another
+  org's transcripts. With a table of no rows, `providers.tsv` alone places
+  each login, as before. `active.<org>` in the state folder (the `active` file's
   format) is that org's account; an org with none, or one naming an account
   outside its pool, follows the global `active` when it is in the pool.
   - Each row of that table is an account too, in place (claude-profile-rows,

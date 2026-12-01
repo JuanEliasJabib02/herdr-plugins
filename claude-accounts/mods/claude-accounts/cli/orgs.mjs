@@ -106,23 +106,38 @@ export function loginHandles(email) {
   return [e.slice(0, at), e.slice(at + 1).split(".")[0]].filter(Boolean);
 }
 
-// The orgs an account serves: by providers.tsv when the rows carry it, else
-// by its folder's profile row.
+// The orgs an account serves: its folder's profile row (narrowed by its
+// login's provider), else, with a tsv of no rows, by providers.tsv alone.
 export function orgsOfAccount(account, rows, env = process.env) {
   // An adopted claude-profiles.tsv row serves its own row's org only, whatever
   // its login's provider may fuel (cs and ag never get another org's dir).
   if (account.profileOrg) return new Set(ORGS.includes(account.profileOrg) ? [account.profileOrg] : []);
-  if (Array.isArray(rows?.providers)) {
-    // Fail closed: an email whose handles name several rows (its local part
-    // one provider, its domain another, or a login listed twice) serves only
-    // the orgs every one of those rows allows, never one picked by file order.
-    const handles = loginHandles(account.email);
-    const matched = rows.providers.filter((p) => handles.includes(p.login));
-    if (matched.length === 0) return new Set();
-    return new Set(matched[0].orgs.filter((o) => matched.every((p) => p.orgs.includes(o))));
+  // claude-login-accounts pools (Samir 2026-12-01: "ag usa samireveloper96 y
+  // samiruseclaue, personal usa las 3, y cs de cs"): once the tsv lists dirs,
+  // an account serves only the org of the row its folder is, narrowed by its
+  // login's provider when providers.tsv names one. A folder no row lists
+  // (Herdr's own homes, whose links point at ~/.claude) is in no org's pool:
+  // a switch into it would resume on another org's transcripts.
+  if (Array.isArray(rows) && rows.length > 0) {
+    const own = orgOfAccount(account, rows, env);
+    if (!own) return new Set();
+    if (!Array.isArray(rows.providers)) return new Set([own]);
+    return byProvider(account, rows.providers).has(own) ? new Set([own]) : new Set();
   }
+  if (Array.isArray(rows?.providers)) return byProvider(account, rows.providers);
   const own = orgOfAccount(account, rows, env);
   return new Set(own ? [own] : []);
+}
+
+// The orgs an account's login may fuel by providers.tsv.
+function byProvider(account, providers) {
+  // Fail closed: an email whose handles name several rows (its local part
+  // one provider, its domain another, or a login listed twice) serves only
+  // the orgs every one of those rows allows, never one picked by file order.
+  const handles = loginHandles(account.email);
+  const matched = providers.filter((p) => handles.includes(p.login));
+  if (matched.length === 0) return new Set();
+  return new Set(matched[0].orgs.filter((o) => matched.every((p) => p.orgs.includes(o))));
 }
 
 // The folder an account's Claude runs on: ~/.claude for System default.
@@ -141,7 +156,7 @@ export function orgOfAccount(account, rows, env = process.env) {
 export function poolOf(org, accounts, rows, env = process.env) {
   const fits = (a) => {
     if (a.profileOrg) return a.profileOrg === org;
-    if (Array.isArray(rows?.providers)) return orgsOfAccount(a, rows, env).has(org);
+    if (Array.isArray(rows?.providers) || rows?.length > 0) return orgsOfAccount(a, rows, env).has(org);
     const own = orgOfAccount(a, rows, env);
     return org === "personal" ? own !== null || a.isDefault : own === org;
   };
