@@ -65,8 +65,8 @@ test("the input list is left as it was", () => {
 });
 
 // The display items of one section: [name] is a lone row, [project, names…] a
-// project with its rows.
-const shape = (items) => items.map((i) => (i.kind === "row" ? [i.row.name] : [i.project, ...names(i.rows)]));
+// project with its rows (each { row, last, title }).
+const shape = (items) => items.map((i) => (i.kind === "row" ? [i.row.name] : [i.project, ...i.rows.map((r) => r.row.name)]));
 const idleRows = () => [
   row("14-e2e", "idle", "/p/ai-speed-v3"),
   row("AX-4162", "idle", "/p/backend-action"),
@@ -115,7 +115,7 @@ test("items: a project sits where its first row is, and each keeps its own order
 
 test("items: drawn in the order keepTogether gives, so the keys and the rail follow what is shown", () => {
   const rows = idleRows();
-  const drawn = projectItems(rows, projectOf, spaceOf).flatMap((i) => (i.kind === "row" ? [i.row] : i.rows));
+  const drawn = projectItems(rows, projectOf, spaceOf).flatMap((i) => (i.kind === "row" ? [i.row] : i.rows.map((r) => r.row)));
   assert.deepEqual(names(drawn), names(keepTogether(rows, sectionOf, projectOf)));
 });
 
@@ -138,6 +138,31 @@ test("items: two agents in one worktree, alone for their project, stay two lone 
 test("items: two worktrees, one with two agents, are one project with all three rows", () => {
   const rows = [row("a1", "idle", "A", "s1"), row("x", "idle", "B"), row("a2", "idle", "A", "s2"), row("a3", "idle", "A", "s1")];
   assert.deepEqual(shape(projectItems(rows, projectOf, spaceOf)), [["A", "a1", "a2", "a3"], ["x"]]);
+});
+
+// What a project's row says of each row it holds: `last` closes the project's
+// tree line, `title` says its space has other rows there, so each adds its
+// title and they don't read the same.
+const flags = (item) => item.rows.map((r) => [r.row.name, r.last, r.title]);
+
+test("items: each row of a project says whether it is the last and whether its space has other rows there", () => {
+  const rows = [row("a1", "idle", "A", "s1"), row("a2", "idle", "A", "s2"), row("a3", "idle", "A", "s1")];
+  const [item] = projectItems(rows, projectOf, spaceOf);
+  assert.deepEqual(flags(item), [["a1", false, true], ["a2", false, false], ["a3", true, true]]);
+});
+
+test("items: in a project of one row per worktree, none has a title and only the last closes the line", () => {
+  const rows = [row("a1", "idle", "A"), row("a2", "idle", "A"), row("a3", "idle", "A")];
+  const [item] = projectItems(rows, projectOf, spaceOf);
+  assert.deepEqual(flags(item), [["a1", false, false], ["a2", false, false], ["a3", true, false]]);
+});
+
+test("items: each project's rows get their own flags", () => {
+  const rows = [row("a1", "idle", "A", "s1"), row("a2", "idle", "A", "s2"), row("b1", "idle", "B", "s3"), row("a3", "idle", "A", "s1"), row("b2", "idle", "B", "s4")];
+  assert.deepEqual(projectItems(rows, projectOf, spaceOf).map(flags), [
+    [["a1", false, true], ["a2", false, false], ["a3", true, true]],
+    [["b1", false, false], ["b2", true, false]],
+  ]);
 });
 
 test("items: sleeping Claudes of one worktree, alone for their project, stay lone rows", () => {

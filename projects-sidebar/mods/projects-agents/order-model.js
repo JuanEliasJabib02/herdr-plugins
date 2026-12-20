@@ -31,11 +31,13 @@ export function keepTogether(items, sectionOf, projectOf) {
 // What one section draws, in keepTogether's order: `{ kind: "row", row }` for
 // a row alone, and `{ kind: "project", project, rows }` for a project whose
 // rows in the section come from two or more spaces (`spaceOf`, the worktrees),
-// `project` being what projectOf gave and `rows` all of them, a space's several
-// included. A project in one space only, however many agents it has there, and
-// a row in no project stay lone rows, side by side. `rows` is the section's
-// only (a project never gathers another section's). A new array; `rows` is
-// left as it was.
+// `project` being what projectOf gave. Each of its `rows` is `{ row, last,
+// title }`: `last` for the project's final row (it closes the tree line),
+// `title` when the row's space has other rows in the project (each adds its
+// title, so they don't read the same). A project in one space only, however
+// many agents it has there, and a row in no project stay lone rows, side by
+// side. `rows` is the section's only (a project never gathers another
+// section's). A new array; `rows` is left as it was.
 export function projectItems(rows, projectOf, spaceOf) {
   const ordered = keepTogether(rows, () => 0, projectOf);
   const items = [];
@@ -44,8 +46,12 @@ export function projectItems(rows, projectOf, spaceOf) {
     let end = i + 1;
     if (project != null) while (end < ordered.length && projectOf(ordered[end]) === project) end++;
     const run = ordered.slice(i, end);
-    if (new Set(run.map(spaceOf)).size > 1) items.push({ kind: "project", project, rows: run });
-    else for (const row of run) items.push({ kind: "row", row });
+    const spaces = run.map(spaceOf);
+    if (new Set(spaces).size > 1) {
+      items.push({ kind: "project", project, rows: run.map((row, j) => ({ row, last: j === run.length - 1, title: spaces.filter((s) => s === spaces[j]).length > 1 })) });
+    } else {
+      for (const row of run) items.push({ kind: "row", row });
+    }
     i = end;
   }
   return items;
