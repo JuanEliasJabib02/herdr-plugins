@@ -165,6 +165,22 @@ test("items: each project's rows get their own flags", () => {
   ]);
 });
 
+// Two spaces can sit in one worktree (or one in a subfolder of it): what
+// counts is the worktree, so the key given is the checkout, not the space.
+const inTree = (name, project, space, worktree) => ({ name, section: "idle", project, space, worktree });
+const worktreeOf = (r) => r.worktree;
+
+test("items: two spaces in one worktree, alone for their project, stay lone rows", () => {
+  const rows = [inTree("a1", "A", "s1", "/w/one"), inTree("a2", "A", "s2", "/w/one")];
+  assert.deepEqual(shape(projectItems(rows, projectOf, worktreeOf)), [["a1"], ["a2"]]);
+});
+
+test("items: inside a project, two spaces of one worktree both carry a title", () => {
+  const rows = [inTree("a1", "A", "s1", "/w/one"), inTree("a2", "A", "s2", "/w/one"), inTree("a3", "A", "s3", "/w/two")];
+  const [item] = projectItems(rows, projectOf, worktreeOf);
+  assert.deepEqual(flags(item), [["a1", false, true], ["a2", false, true], ["a3", true, false]]);
+});
+
 test("items: sleeping Claudes of one worktree, alone for their project, stay lone rows", () => {
   const sleeper = (name, spaceId) => ({ name, spaceId });
   const sleeping = [sleeper("one", "s1"), sleeper("two", "s1")];

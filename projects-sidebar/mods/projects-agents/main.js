@@ -115,7 +115,7 @@ function hang(t, el, under) {
   return el.pl(UNDER_PAD).child(treeCell(t, under.last ? "└" : "├"));
 }
 
-// What follows a row's space name. Under a project row, its title when its space
+// What follows a row's space name. Under a project row, its title when its worktree
 // has other rows there (else they would read the same), otherwise nothing; not
 // under one, its project's name, else `detail`.
 function moreOf(under, project, detail, title) {
@@ -303,10 +303,13 @@ export default class Agents extends View {
     const where = workspacesBySpace({ registry: shared(REGISTRY_KEY), cache: shared(CACHE_KEY), spaces: spaceList, panes: paneList, home: home() });
     // The project a space is in (its path), else null. In Priority, a section's
     // rows of one project go together, and hang under a project row when they
-    // are in 2 or more spaces.
+    // are in 2 or more worktrees.
     const projectKey = (spaceId) => where.get(spaceId)?.project ?? null;
     // The space of a group's row: a Sleeping row's `space` is its name, its id `spaceId`.
     const spaceOf = (g, r) => (g.sleeping ? r.spaceId : r.space);
+    // The worktree of a group's row, which is what tells rows apart in a project:
+    // two spaces can be in one checkout (or one in a subfolder of it).
+    const worktreeOf = (g, r) => where.get(spaceOf(g, r))?.path ?? spaceOf(g, r);
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
 
@@ -317,7 +320,7 @@ export default class Agents extends View {
     };
 
     // `under` ({ last, title }): the row hangs under a project row; `last` closes
-    // its tree line, `title` says its space has other rows there (it adds its title).
+    // its tree line, `title` says its worktree has other rows there (it adds its title).
     // `i`: the row's place in the rail's list.
     const withKids = (a, under = null, i = 0) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -428,7 +431,7 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       // There the project goes after the space, in the title's place. Under a
       // project row, the space's name is all there is, plus its title when the
-      // space has other rows there (else they would read the same).
+      // worktree has other rows there (else they would read the same).
       const project = full ? projectOf(a.space, a.space_name) : null;
       const tabTitle = titleOf(a);
       const more = moreOf(under, project, detail.get(a.address), tabTitle);
@@ -511,11 +514,11 @@ export default class Agents extends View {
     }
     if (sleeping.length) groups.push({ id: "sleeping", label: "Sleeping", status: null, members: sleeping, sleeping: true });
     // What each group draws: its rows, in Priority with a project's rows together
-    // and under a project row when they are in 2 or more spaces (order-model.js).
+    // and under a project row when they are in 2 or more worktrees (order-model.js).
     // The agents' order, which Herdr numbers and the rail lists, is what is drawn.
     for (const g of groups) {
       g.items = byPriority
-        ? projectItems(g.members, (r) => projectKey(spaceOf(g, r)), (r) => spaceOf(g, r))
+        ? projectItems(g.members, (r) => projectKey(spaceOf(g, r)), (r) => worktreeOf(g, r))
         : g.members.map((row) => ({ kind: "row", row }));
     }
     list = groups.flatMap((g) => (g.sleeping ? [] : g.items.flatMap((item) => (item.kind === "row" ? [item.row] : item.rows.map((r) => r.row)))));

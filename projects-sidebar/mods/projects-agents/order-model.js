@@ -30,15 +30,16 @@ export function keepTogether(items, sectionOf, projectOf) {
 
 // What one section draws, in keepTogether's order: `{ kind: "row", row }` for
 // a row alone, and `{ kind: "project", project, rows }` for a project whose
-// rows in the section come from two or more spaces (`spaceOf`, the worktrees),
+// rows in the section come from two or more worktrees (`worktreeOf`: what
+// tells two worktrees apart, the checkout, since two spaces can be in one),
 // `project` being what projectOf gave. Each of its `rows` is `{ row, last,
 // title }`: `last` for the project's final row (it closes the tree line),
-// `title` when the row's space has other rows in the project (each adds its
-// title, so they don't read the same). A project in one space only, however
-// many agents it has there, and a row in no project stay lone rows, side by
-// side. `rows` is the section's only (a project never gathers another
+// `title` when the row's worktree has other rows in the project (each adds its
+// title, so they don't read the same). A project in one worktree only, however
+// many spaces and agents it has there, and a row in no project stay lone rows,
+// side by side. `rows` is the section's only (a project never gathers another
 // section's). A new array; `rows` is left as it was.
-export function projectItems(rows, projectOf, spaceOf) {
+export function projectItems(rows, projectOf, worktreeOf) {
   const ordered = keepTogether(rows, () => 0, projectOf);
   const items = [];
   for (let i = 0; i < ordered.length; ) {
@@ -46,9 +47,9 @@ export function projectItems(rows, projectOf, spaceOf) {
     let end = i + 1;
     if (project != null) while (end < ordered.length && projectOf(ordered[end]) === project) end++;
     const run = ordered.slice(i, end);
-    const spaces = run.map(spaceOf);
-    if (new Set(spaces).size > 1) {
-      items.push({ kind: "project", project, rows: run.map((row, j) => ({ row, last: j === run.length - 1, title: spaces.filter((s) => s === spaces[j]).length > 1 })) });
+    const trees = run.map(worktreeOf);
+    if (new Set(trees).size > 1) {
+      items.push({ kind: "project", project, rows: run.map((row, j) => ({ row, last: j === run.length - 1, title: trees.filter((w) => w === trees[j]).length > 1 })) });
     } else {
       for (const row of run) items.push({ kind: "row", row });
     }

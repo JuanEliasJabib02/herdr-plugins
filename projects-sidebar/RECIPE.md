@@ -635,17 +635,18 @@ across repos.
   - in Priority, inside each section (Pinned, Needs you, Done, Working, Idle
     and Sleeping), the worktrees of one project go together, at the place of
     the project's first row (the most urgent or most recent one), and a
-    project whose rows in that section are in 2 or more worktrees (spaces)
+    project whose rows in that section are in 2 or more worktrees (checkouts;
+    two spaces in one worktree, or one in a subfolder of it, are one)
     hangs all of them under a **project row**: the folder icon, the
     project's name as the sidebar shows it, how many rows hang under it and a
     chevron that folds it (folded, the count stays and the most urgent state
     of its rows shows). A project row never mixes sections: Working / Idle /
     Sleeping stay. A project in one worktree only in a section, however many
-    agents it has there, keeps its rows as they are ("vista · herdr-plugins"),
+    spaces and agents it has there, keeps its rows as they are ("vista · herdr-plugins"),
     side by side, and so does a space in no project. The rows under a project
     row hang from tree lines (the same cell a sub-agent's row uses) and read
     only their space's name ("AX-4162"), keeping everything else a row has;
-    a space with 2 or more rows there adds its title to each ("AX-4162 ·
+    a worktree with 2 or more rows there adds its title to each ("AX-4162 ·
     fix login", a Sleeping row's own title), so they don't read the same.
     An agent's sub-agents nest one level deeper. The order Herdr numbers the agents in
     (`setAgentOrder`) and the rail follow what is drawn; the rail draws no
