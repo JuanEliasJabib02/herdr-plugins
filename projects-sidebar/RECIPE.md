@@ -632,6 +632,28 @@ across repos.
     "AX-3704 · backend-nimbus"). When
     the space reads the same as its project, or it is in none, the row keeps
     the title. Grouped by space keeps the title: the header names the space;
+  - in Priority, inside each section (Pinned, Needs you, Done, Working, Idle
+    and Sleeping), the worktrees of one project go together, at the place of
+    the project's first row (the most urgent or most recent one), and a
+    project whose rows in that section are in 2 or more worktrees (checkouts;
+    two spaces in one worktree, or one in a subfolder of it, are one)
+    hangs all of them under a **project row**: the folder icon, the
+    project's name as the sidebar shows it, how many rows hang under it and a
+    chevron that folds it (folded, the count stays and the most urgent state
+    of its rows shows). A project row never mixes sections: Working / Idle /
+    Sleeping stay. A project in one worktree only in a section, however many
+    spaces and agents it has there, keeps its rows as they are ("vista · herdr-plugins"),
+    side by side, and so does a space in no project. The rows under a project
+    row hang from tree lines (the same cell a sub-agent's row uses) and read
+    only their space's name ("AX-4162"), keeping everything else a row has;
+    a worktree with 2 or more rows there adds its title to each ("AX-4162 ·
+    fix login", a Sleeping row's own title), so they don't read the same.
+    An agent's sub-agents nest one level deeper. The order Herdr numbers the agents in
+    (`setAgentOrder`) and the rail follow what is drawn; the rail draws no
+    project rows. Grouped by space and the projects tree (Cmd+S) stay as
+    they were. The order and the grouping are `order-model.js`'s
+    `keepTogether` and `projectItems` (pure, tested by the root suite);
+    `main.js` only draws them;
   - a row's tooltip (an agent's or a Sleeping one) is its workspace's task
     note and nothing else, the same note the task's lane shows in Task mode
     ("cncelaciones"); a row whose task has no note has no tooltip. The
