@@ -7,7 +7,9 @@
 // by projects-sidebar's rule (workspace-model.js), a row in Priority names
 // its project, a row's tooltip is its task's note (the one the sidebar shows
 // on the task's lane) and nothing else, and a right-click on a row opens its
-// workspace's menu. Herdr never updates this copy.
+// workspace's menu; and, in Priority, a section's rows of one project go
+// together, and when they come from 2 or more worktrees they hang under a
+// project row that folds (order-model.js). Herdr never updates this copy.
 
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 // A viewed done agent stays in Done until left.
@@ -16,6 +18,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home } from "herdr";
 import { ASLEEP_KEY, clean, sleepingRows } from "./sleeping-model.js";
+import { keepTogether, projectItems } from "./order-model.js";
 import { REGISTRY_KEY, CACHE_KEY, NOTES_KEY, workspacesBySpace, workspaceMenuSpec, parseNotes, noteOf } from "./workspace-model.js";
 
 // The same marks as mods/projects/tree.js: Claude's own working glyphs, run
@@ -75,6 +78,12 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+// A row under a project row starts UNDER_PAD from the left (8 more than a row
+// alone, so its tree line sits under the project's folder), then comes the
+// line's cell (w 9, mr 4) and the row's gap (9): its icon is UNDER_PROJECT
+// further right than a row alone's.
+const UNDER_PAD = 16;
+const UNDER_PROJECT = UNDER_PAD - 8 + 13 + 9;
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -88,6 +97,14 @@ function duration(ms) {
 function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
+}
+
+// One cell of a row's tree lines: "├" and "└" (a tick), "│" (a line passing by)
+// or "" (blank), as a sub-agent's row and a row under a project row draw them.
+function treeCell(t, l) {
+  return div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+    .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
+    .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6));
 }
 
 export default class Agents extends View {
@@ -199,14 +216,17 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  // `under` ({ last }) when the row's agent is under a project row: `last` says
+  // its tick closes the project's tree line, else the line keeps going past
+  // the sub-agents.
+  subRow(t, s, shown, compact, under = null) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
     const pic = icon(k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
-      .pl(39)
+      .pl(under ? UNDER_PAD : 39)
       .pr(8)
       .rounded(8)
       .h(26)
@@ -217,9 +237,10 @@ export default class Agents extends View {
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
       .on_click(() => this.peek(k.address))
-      .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
-        .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
-        .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
+      // Under a project row: its line's column, then the room up to where the
+      // agent's own sub-agent lines start (39 + UNDER_PROJECT from the left).
+      .when(Boolean(under), el => el.child(treeCell(t, under.last ? "" : "│")).child(div().w(39 + UNDER_PROJECT - UNDER_PAD - 13).flex_none()))
+      .children(s.lines.map(l => treeCell(t, l)))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
       .child(this.status(t, { status: st }, compact));
@@ -256,16 +277,33 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+    // Read the pane snapshot once: every host read copies the whole list into JS.
+    const paneList = panes();
+    const spaceList = spaces();
+    // Each space's workspace and project, as the sidebar has them. A row
+    // names its project unless the space already reads the same ("main" says
+    // nothing about which repo), and a right-click opens that workspace's
+    // menu, the sidebar's own with only Sleep, Rename… and Delete…
+    // (workspace-model.js AGENT_MENU; the main checkout's, Sleep alone).
+    const where = workspacesBySpace({ registry: shared(REGISTRY_KEY), cache: shared(CACHE_KEY), spaces: spaceList, panes: paneList, home: home() });
+    // The project a space is in (its path), else null. In Priority, a section's
+    // rows of one project go together, and hang under a project row when they
+    // are in 2 or more spaces.
+    const projectKey = (spaceId) => where.get(spaceId)?.project ?? null;
+    const sectionOf = (a) => (a.pinned ? "pinned" : `sec-${rankOf(a) || RANK.idle}`);
+    list = [...list.filter((a) => a.pinned), ...list.filter((a) => !a.pinned)];
+    if (byPriority) list = keepTogether(list, sectionOf, (a) => projectKey(a.space));
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
 
-    const withKids = (a, i) => {
+    // `under` ({ last, title }): the row hangs under a project row; `last` closes
+    // its tree line, `title` says its space has other rows there (it adds its title).
+    const withKids = (a, i, under = null) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, subs);
+      const r = row(a, i, subs, under);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority, under))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
@@ -297,19 +335,11 @@ export default class Agents extends View {
     // A row reads "space \u00b7 detail": the detail is a tab someone named or the
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
-    // Read the pane snapshot once: every host read copies the whole list into JS.
-    const paneList = panes();
-    const spaceList = spaces();
     const leads = leadPanes(paneList);
     const tabLabels = new Map(spaceList.flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
     // The Claudes agent-sleep put to sleep, for the last section (not in the rail).
     const sleeping = collapsed ? [] : sleepingRows({ value: shared(ASLEEP_KEY), terminals: all, panes: paneList, spaces: spaceList, agents: this.listed, tabLabels });
-    // Each space's workspace and project, as the sidebar has them. A row
-    // names its project unless the space already reads the same ("main" says
-    // nothing about which repo), and a right-click opens that workspace's
-    // menu, the sidebar's own with only Sleep, Rename… and Delete…
-    // (workspace-model.js AGENT_MENU; the main checkout's, Sleep alone).
-    const where = workspacesBySpace({ registry: shared(REGISTRY_KEY), cache: shared(CACHE_KEY), spaces: spaceList, panes: paneList, home: home() });
+    // The project's name a row shows after its space's, unless the space reads the same.
     const projectOf = (spaceId, spaceName) => {
       const w = where.get(spaceId);
       return w && w.name !== spaceName ? w.name : null;
@@ -333,7 +363,11 @@ export default class Agents extends View {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
-    const row = (a, i, subs = []) => {
+    // What a row reads under a space header: its tab's name or the agent's own
+    // title, else the program's name for an automatic tab number.
+    const titleOf = (a) => detail.get(a.address) ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+
+    const row = (a, i, subs = [], under = null) => {
       const pic = icon(a.program, 16, t.foreground);
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
@@ -373,14 +407,17 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      // There the project goes after the space, in the title's place.
-      const project = full ? projectOf(a.space, a.space_name) : null;
-      const more = project ?? detail.get(a.address);
+      // There the project goes after the space, in the title's place. Under a
+      // project row, the space's name is all there is, plus its title when the
+      // space has other rows there (else they would read the same).
+      const project = full && !under ? projectOf(a.space, a.space_name) : null;
+      const more = under ? (under.title ? titleOf(a) : null) : project ?? detail.get(a.address);
       const tip = noteOfSpace(a.space);
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const name = full ? a.space_name || label(a) : titleOf(a);
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
+        .when(Boolean(under), (el) => el.pl(UNDER_PAD))
         .h(30)
         .flex_none()
         .rounded(8)
@@ -397,6 +434,7 @@ export default class Agents extends View {
         .when(Boolean(tip), (el) => el.tooltip(tip))
         .on_mouse_down("right", openMenu(a.space))
         .on_click(() => run("pane.focus", { pane: a.pane }))
+        .when(Boolean(under), (el) => el.child(treeCell(t, under.last ? "└" : "├")))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
@@ -417,13 +455,14 @@ export default class Agents extends View {
     // (else its title), how long it has slept, the moon where the agent's icon
     // goes. Opening its tab is what wakes it (agent-sleep), its whole
     // workspace if it slept with it; a right-click opens its workspace's menu.
-    const sleepRow = (s) => {
-      const project = projectOf(s.spaceId, s.space);
-      const more = project ?? s.detail;
+    const sleepRow = (s, under = null) => {
+      const project = under ? null : projectOf(s.spaceId, s.space);
+      const more = under ? (under.title ? s.detail : null) : project ?? s.detail;
       const tip = noteOfSpace(s.spaceId);
       return h_flex()
         .id(`zz-${s.address}`)
         .px(8)
+        .when(Boolean(under), (el) => el.pl(UNDER_PAD))
         .h(30)
         .flex_none()
         .rounded(8)
@@ -434,6 +473,7 @@ export default class Agents extends View {
         .when(Boolean(tip), (el) => el.tooltip(tip))
         .on_mouse_down("right", openMenu(s.spaceId))
         .on_click(() => run("pane.focus", { pane: s.pane }))
+        .when(Boolean(under), (el) => el.child(treeCell(t, under.last ? "└" : "├")))
         .when(Boolean(s.icon), (el) => el.child(svg(s.icon).size(16).flex_none().text_color(t.dim)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(s.space && more ? 120 : 200).truncate().text_color(t.muted).child(s.space || more || s.address))
@@ -482,9 +522,56 @@ export default class Agents extends View {
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
+
+    // A project's row, over its rows in a section: the folder, its name, how
+    // many rows hang under it and the fold chevron; folded, the most urgent state of
+    // those rows too (a Sleeping row has none). Its id is the section's and the
+    // project's, so each section folds its own.
+    const projectRow = (g, item, id) => {
+      const open = !this.folded.has(id);
+      const name = where.get(g.sleeping ? item.rows[0].spaceId : item.rows[0].space)?.name ?? "";
+      const top = open || g.sleeping ? null : SECTION_STATUS[Math.max(...item.rows.map((a) => rankOf(a) || RANK.idle))] ?? "idle";
+      return h_flex()
+        .id(id)
+        .px(8)
+        .h(30)
+        .flex_none()
+        .rounded(8)
+        .items_center()
+        .gap(9)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          open ? this.folded.add(id) : this.folded.delete(id);
+          cx.notify();
+        })
+        .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.muted))
+        .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+          .child(div().min_w(0).truncate().text_color(t.foreground).child(name))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(item.rows.length))))
+        .when(Boolean(top), (el) => el.child(this.status(t, { status: top }, g.id !== "pinned")))
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim));
+    };
+
+    // A group's rows. In Priority, a project whose rows in the group are in 2 or
+    // more spaces is a project row, then its rows under it with the tree lines
+    // (order-model.js); a space with several of them adds its title to each.
+    const body = (g) => {
+      const drawn = (r, i, under) => (g.sleeping ? [sleepRow(r, under)] : withKids(r, i, under));
+      if (!byPriority) return g.members.flatMap((r, i) => drawn(r, i, null));
+      const spaceOf = (r) => (g.sleeping ? r.spaceId : r.space);
+      return projectItems(g.members, (r) => projectKey(spaceOf(r)), spaceOf).flatMap((item) => {
+        if (item.kind === "row") return drawn(item.row, 0, null);
+        const id = `prj-${g.id}-${item.project}`;
+        if (this.folded.has(id)) return [projectRow(g, item, id)];
+        const perSpace = new Map();
+        for (const r of item.rows) perSpace.set(spaceOf(r), (perSpace.get(spaceOf(r)) ?? 0) + 1);
+        return [projectRow(g, item, id), ...item.rows.flatMap((r, j) => drawn(r, 0, { last: j === item.rows.length - 1, title: perSpace.get(spaceOf(r)) > 1 }))];
+      });
+    };
     const rows = collapsed
-      ? list.flatMap(withKids)
-      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.sleeping ? g.members.map(sleepRow) : g.members.flatMap(withKids))]);
+      ? list.flatMap((a, i) => withKids(a, i))
+      : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : body(g))]);
 
     return v_flex()
       .size_full()
