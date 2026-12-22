@@ -1,8 +1,9 @@
-// The Agents list's "Sleeping" section: the Claudes agent-sleep stopped and
-// will resume when their tab is shown. agent-sleep publishes them under
-// ASLEEP_KEY as { icon?, claudes: [{ address, title, since }] }, newest
-// first; nothing else goes in the section, so a terminal with no sleeping
-// Claude never shows. Pure, so the root suite tests it without Herdr.
+// The Agents list's sleeping rows (in Priority, the last ones of their
+// project; in Grouped by space, a "Sleeping" section): the Claudes
+// agent-sleep stopped and will resume when their tab is shown. agent-sleep
+// publishes them under ASLEEP_KEY as { icon?, claudes: [{ address, title,
+// since }] }, newest first; nothing else makes one, so a terminal with no
+// sleeping Claude never shows. Pure, so the root suite tests it without Herdr.
 
 export const ASLEEP_KEY = "agent-sleep.asleep";
 

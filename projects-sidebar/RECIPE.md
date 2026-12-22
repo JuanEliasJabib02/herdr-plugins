@@ -617,43 +617,52 @@ across repos.
   opens `projects-agents`'s own overlay). The changes:
   - a working agent's mark is the projects tree's glyphs in Claude's orange
     instead of Herdr's spinner;
-  - a last section, **Sleeping**, lists the Claudes agent-sleep put to sleep
-    and will resume, newest first, in both sorts and never in the rail. A
-    terminal with no sleeping Claude never shows there. A row reads "space ·
-    title" (the title Claude had when it went to sleep, else its named tab),
-    with the moon where the agent's icon goes and how long it has slept. A
-    click opens its tab, which wakes it, and its whole workspace if it slept
-    with it. The list comes from agent-sleep's `agent-sleep.asleep` shared
-    key (`sleeping-model.js`); a row whose terminal is gone, has no pane or
-    runs an agent again is left out. Without agent-sleep the section never
-    shows.
+  - the Claudes agent-sleep put to sleep and will resume are listed too
+    (Sleeping rows), newest first, in both sorts and never in the rail: in
+    Grouped by space as a last section, **Sleeping**; in Priority inside the
+    one list, below every agent. A terminal with no sleeping Claude never
+    shows. A Sleeping row has the moon where the agent's icon goes and how
+    long it has slept, and its title is the one Claude had when it went to
+    sleep, else its named tab. A click opens its tab, which wakes it, and its
+    whole workspace if it slept with it. The list comes from agent-sleep's
+    `agent-sleep.asleep` shared key (`sleeping-model.js`); a row whose
+    terminal is gone, has no pane or runs an agent again is left out. Without
+    agent-sleep there are none.
   - a row in Priority (and a pinned one, and a Sleeping one) reads "space ·
     project", the project as the sidebar names it ("main · budget-app",
-    "AX-3704 · backend-nimbus"). When
-    the space reads the same as its project, or it is in none, the row keeps
-    the title. Grouped by space keeps the title: the header names the space;
-  - in Priority, inside each section (Pinned, Needs you, Done, Working, Idle
-    and Sleeping), the worktrees of one project go together, at the place of
-    the project's first row (the most urgent or most recent one), and a
-    project whose rows in that section are in 2 or more worktrees (checkouts;
-    two spaces in one worktree, or one in a subfolder of it, are one)
-    hangs all of them under a **project row**: the folder icon, the
-    project's name as the sidebar shows it, how many rows hang under it and a
-    chevron that folds it (folded, the count stays and the most urgent state
-    of its rows shows). A project row never mixes sections: Working / Idle /
-    Sleeping stay. A project in one worktree only in a section, however many
-    spaces and agents it has there, keeps its rows as they are ("vista · herdr-plugins"),
-    side by side, and so does a space in no project. The rows under a project
-    row hang from tree lines (the same cell a sub-agent's row uses) and read
-    only their space's name ("AX-4162"), keeping everything else a row has;
-    a worktree with 2 or more rows there adds its title to each ("AX-4162 ·
-    fix login", a Sleeping row's own title), so they don't read the same.
-    An agent's sub-agents nest one level deeper. The order Herdr numbers the agents in
-    (`setAgentOrder`) and the rail follow what is drawn; the rail draws no
-    project rows. Grouped by space and the projects tree (Cmd+S) stay as
-    they were. The order and the grouping are `order-model.js`'s
-    `keepTogether` and `projectItems` (pure, tested by the root suite);
-    `main.js` only draws them;
+    "AX-3704 · backend-nimbus"), unless it hangs under a project folder
+    (below). When the space reads the same as its project, or it is in none,
+    the row keeps the title. Grouped by space keeps the title: the header
+    names the space;
+  - Priority has no state sections. **Pinned** stays as its own section,
+    first, with its header; everything else is one list with no headers,
+    ordered by state: blocked, done, working, idle (a row's state is its most
+    urgent sub-agent's, and a done agent you are looking at keeps done's
+    place), the newest change first within a state, and the Sleeping rows
+    last. A blocked row, a sub-agent's included, draws the full "Needs you"
+    pill; the rail keeps the compact "!";
+  - in Priority, a project with 2 or more rows (agents and Sleeping ones
+    together, in one worktree or in several) hangs them under one **project
+    folder**: the folder icon, the project's name as the sidebar shows it,
+    how many rows hang under it and a chevron that folds it (folded, the
+    count stays and the most urgent state of its agents shows; none when
+    every row sleeps). The folder sits where its first row would, that of its
+    most urgent one, and its rows keep the order above. A project with 1 row
+    stays a lone row ("main · herdr-plugins"), and a row in no project stays
+    at its own place. The rows under a folder hang from tree lines (the same
+    cell a sub-agent's row uses) and read their space's name and their task's
+    note ("AX-4174 · filtros del catálogo"), keeping everything else a row
+    has. A worktree (a checkout: two spaces in one, or one in a subfolder of
+    it, are one) with 2 or more rows there says each one's title instead
+    ("AX-3962 · fix login"), so they don't read the same, and the note when a
+    row has no title. With neither, a row reads only its space's name. A
+    project has one fold, Pinned's folder of it included (Pinned groups its
+    own rows the same way). An agent's sub-agents nest one level deeper. The
+    order Herdr numbers the agents in (`setAgentOrder`) and the rail follow
+    what is drawn; the rail draws no folders. Grouped by space, with its
+    Sleeping section, and the projects tree (Cmd+S) stay as they were. The
+    order, the folders and what a row says are `order-model.js`'s (pure,
+    tested by this plugin's suite); `main.js` only draws them;
   - a row's tooltip (an agent's or a Sleeping one) is its workspace's task
     note and nothing else, the same note the task's lane shows in Task mode
     ("cncelaciones"); a row whose task has no note has no tooltip. The
