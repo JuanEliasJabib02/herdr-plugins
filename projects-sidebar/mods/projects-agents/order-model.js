@@ -47,14 +47,14 @@ export function moreOf(under, { note, title, project, detail }) {
 }
 
 // The rank a folded project folder's mark shows: its most urgent agent's; null,
-// and so no mark, when every row of it is in `asleep` (the sleeping rows).
-export function folderRank(item, asleep, rankOf) {
-  const ranks = item.rows.filter((x) => !asleep.has(x.row)).map((x) => rankOf(x.row));
+// and so no mark, when every row of it sleeps (sleeping-model.js `asleep`).
+export function folderRank(item, rankOf) {
+  const ranks = item.rows.filter((x) => !x.row.asleep).map((x) => rankOf(x.row));
   return ranks.length ? Math.max(...ranks) : null;
 }
 
 // The agents `items` draw, in drawn order: the order Herdr numbers them in and
-// the rail lists. `asleep` holds the sleeping rows, which are no agent.
-export function drawnAgents(items, asleep) {
-  return items.flatMap((i) => (i.kind === "row" ? [i.row] : i.rows.map((r) => r.row))).filter((r) => !asleep.has(r));
+// the rail lists. A sleeping row is no agent.
+export function drawnAgents(items) {
+  return items.flatMap((i) => (i.kind === "row" ? [i.row] : i.rows.map((r) => r.row))).filter((r) => !r.asleep);
 }

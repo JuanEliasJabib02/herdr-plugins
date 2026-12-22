@@ -15,7 +15,7 @@ const WORKING = 2;
 const IDLE = 1;
 // An agent's space is its own unless given: one space can hold several.
 const agent = (name, project, rank, { space = name, since = 0, seq = 0 } = {}) => ({ name, project, rank, space, since, seq });
-const sleeper = (name, project, space = name) => ({ name, project, space });
+const sleeper = (name, project, space = name) => ({ asleep: true, name, project, space });
 const rankOf = (r) => r.rank;
 const sinceOf = (r) => r.since;
 const projectOf = (r) => r.project;
@@ -167,22 +167,22 @@ test("moreOf: a lone row says its project, else its detail, and never its note",
 test("folderRank: the most urgent of a folder's agents, its sleeping rows apart", () => {
   const sleeping = [sleeper("zz", "A")];
   const [item] = listed([agent("a1", "A", IDLE), agent("a2", "A", BLOCKED), agent("a3", "A", WORKING)], sleeping);
-  assert.equal(folderRank(item, new Set(sleeping), rankOf), BLOCKED);
+  assert.equal(folderRank(item, rankOf), BLOCKED);
   const [unknown] = listed([agent("u", "B", 0)], [sleeper("zz", "B")]);
-  assert.equal(folderRank(unknown, new Set([unknown.rows[1].row]), rankOf), 0);
+  assert.equal(folderRank(unknown, rankOf), 0);
 });
 
 test("folderRank: none when every row of the folder sleeps", () => {
   const sleeping = [sleeper("one", "A"), sleeper("two", "A")];
   const [item] = listed([], sleeping);
-  assert.equal(folderRank(item, new Set(sleeping), rankOf), null);
+  assert.equal(folderRank(item, rankOf), null);
 });
 
 test("drawnAgents: the agents as drawn, folder rows together, sleeping ones left out", () => {
   const agents = [agent("a-done", "A", DONE), agent("b", "B", WORKING), agent("a-idle", "A", IDLE)];
   const sleeping = [sleeper("zz-b", "B"), sleeper("zz-c", "C")];
   const items = listed(agents, sleeping);
-  assert.deepEqual(names(drawnAgents(items, new Set(sleeping))), ["a-done", "a-idle", "b"]);
+  assert.deepEqual(names(drawnAgents(items)), ["a-done", "a-idle", "b"]);
   // The rail draws no sleeping rows: the agents keep the order they have with them.
-  assert.deepEqual(names(drawnAgents(listed(agents), new Set())), ["a-done", "a-idle", "b"]);
+  assert.deepEqual(names(drawnAgents(listed(agents))), ["a-done", "a-idle", "b"]);
 });

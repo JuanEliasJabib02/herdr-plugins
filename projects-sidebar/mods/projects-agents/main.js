@@ -295,9 +295,6 @@ export default class Agents extends View {
     // menu, the sidebar's own with only Sleep, Rename… and Delete…
     // (workspace-model.js AGENT_MENU; the main checkout's, Sleep alone).
     const where = workspacesBySpace({ registry: shared(REGISTRY_KEY), cache: shared(CACHE_KEY), spaces: spaceList, panes: paneList, home: home() });
-    // The project a space is in (its path), else null. In Priority, a project's
-    // 2 or more rows hang under one project folder.
-    const projectKey = (spaceId) => where.get(spaceId)?.project ?? null;
 
     // Fold or unfold what `id` names (a group, a project row or an agent).
     const toggleFold = (id, cx) => {
@@ -348,19 +345,20 @@ export default class Agents extends View {
     const tabLabels = new Map(spaceList.flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
     // The Claudes agent-sleep put to sleep (not in the rail).
     const sleeping = collapsed ? [] : sleepingRows({ value: shared(ASLEEP_KEY), terminals: all, panes: paneList, spaces: spaceList, agents: this.listed, tabLabels });
-    const asleep = new Set(sleeping);
-    // The space of a row: a sleeping one's `space` is its name, its id `spaceId`.
-    const spaceOf = (r) => (asleep.has(r) ? r.spaceId : r.space);
+    // The project a row is in (its path), or nothing. In Priority, a project's 2
+    // or more rows hang under one project folder.
+    const projectKeyOf = (r) => where.get(r.space)?.project;
     // The worktree of a row, which is what tells rows apart in a project: two
     // spaces can be in one checkout (or one in a subfolder of it).
-    const worktreeOf = (r) => where.get(spaceOf(r))?.path ?? spaceOf(r);
+    const worktreeOf = (r) => where.get(r.space)?.path ?? r.space;
     // The project's name a row shows after its space's, unless the space reads the same.
     const projectOf = (spaceId, spaceName) => {
       const w = where.get(spaceId);
       return w && w.name !== spaceName ? w.name : null;
     };
-    // A row's tooltip: the note of its space's task, as the sidebar shows it
-    // on the task's lane, and nothing else; no note, no tooltip.
+    // The note of a space's task, as the sidebar shows it on the task's lane: a
+    // row's whole tooltip (no note, no tooltip), and what a row in a project
+    // folder says after its name.
     const notes = parseNotes(shared(NOTES_KEY));
     const noteOfSpace = (spaceId) => noteOf(notes, where.get(spaceId)?.task);
     // Stopped either way: a right press would also reach on_click (its event carries no button).
@@ -427,8 +425,8 @@ export default class Agents extends View {
       // has other rows there (else they would read the same).
       const project = full ? projectOf(a.space, a.space_name) : null;
       const tabTitle = titleOf(a);
-      const tip = noteOfSpace(a.space);
-      const more = moreOf(under, { note: tip, title: tabTitle, project, detail: detail.get(a.address) });
+      const note = noteOfSpace(a.space);
+      const more = moreOf(under, { note, title: tabTitle, project, detail: detail.get(a.address) });
       const name = full ? a.space_name || label(a) : tabTitle;
       return h_flex()
         .id(`ag-${a.address}`)
@@ -446,7 +444,7 @@ export default class Agents extends View {
           else if (this.hovered === a.address) this.hovered = null;
           cx.notify();
         })
-        .when(Boolean(tip), (el) => el.tooltip(tip))
+        .when(Boolean(note), (el) => el.tooltip(note))
         .on_mouse_down("right", openMenu(a.space))
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(Boolean(under), (el) => hang(t, el, under))
@@ -471,8 +469,8 @@ export default class Agents extends View {
     // wakes it (agent-sleep), its whole workspace if it slept with it; a
     // right-click opens its workspace's menu.
     const sleepRow = (s, under = null) => {
-      const tip = noteOfSpace(s.spaceId);
-      const more = moreOf(under, { note: tip, title: s.detail, project: projectOf(s.spaceId, s.space), detail: s.detail });
+      const note = noteOfSpace(s.space);
+      const more = moreOf(under, { note, title: s.detail, project: projectOf(s.space, s.space_name), detail: s.detail });
       return h_flex()
         .id(`zz-${s.address}`)
         .px(8)
@@ -483,14 +481,14 @@ export default class Agents extends View {
         .gap(9)
         .cursor_pointer()
         .hover((st) => st.bg(t.hover))
-        .when(Boolean(tip), (el) => el.tooltip(tip))
-        .on_mouse_down("right", openMenu(s.spaceId))
+        .when(Boolean(note), (el) => el.tooltip(note))
+        .on_mouse_down("right", openMenu(s.space))
         .on_click(() => run("pane.focus", { pane: s.pane }))
         .when(Boolean(under), (el) => hang(t, el, under))
         .when(Boolean(s.icon), (el) => el.child(svg(s.icon).size(16).flex_none().text_color(t.dim)))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-          .child(div().min_w(0).max_w(s.space && more ? 120 : 200).truncate().text_color(t.muted).child(s.space || more || s.address))
-          .when(Boolean(s.space && more), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
+          .child(div().min_w(0).max_w(s.space_name && more ? 120 : 200).truncate().text_color(t.muted).child(s.space_name || more || s.address))
+          .when(Boolean(s.space_name && more), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - s.since)))
         // Where the agents' status mark goes, so the times line up.
         .child(div().size(7).mx(3).flex_none());
@@ -520,10 +518,10 @@ export default class Agents extends View {
     // Herdr numbers and the rail lists, is what is drawn.
     for (const g of groups) {
       g.items = byPriority
-        ? projectItems(g.members, (r) => projectKey(spaceOf(r)), worktreeOf)
+        ? projectItems(g.members, projectKeyOf, worktreeOf)
         : g.members.map((row) => ({ kind: "row", row }));
     }
-    list = drawnAgents(groups.flatMap((g) => g.items), asleep);
+    list = drawnAgents(groups.flatMap((g) => g.items));
     setAgentOrder(list.map((a) => a.address));
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
@@ -558,8 +556,8 @@ export default class Agents extends View {
     const foldId = (item) => `prj-${item.project}`;
     const projectRow = (g, item) => {
       const open = !this.folded.has(foldId(item));
-      const name = where.get(spaceOf(item.rows[0].row))?.name ?? "";
-      const rank = open ? null : folderRank(item, asleep, rankOf);
+      const name = where.get(item.rows[0].row.space)?.name ?? "";
+      const rank = open ? null : folderRank(item, rankOf);
       const top = rank === null ? null : RANK_STATUS[rank] ?? "idle";
       return h_flex()
         .id(`prj-${g.id}-${item.project}`)
@@ -582,10 +580,9 @@ export default class Agents extends View {
 
     // A group's rows: a project's go under its project row, with the tree lines.
     const body = (g) => g.items.flatMap((item) => {
-      const draw = (r, under = null) => (asleep.has(r) ? [sleepRow(r, under)] : withKids(r, under));
+      const draw = (r, under = null) => (r.asleep ? [sleepRow(r, under)] : withKids(r, under));
       if (item.kind === "row") return draw(item.row);
-      if (this.folded.has(foldId(item))) return [projectRow(g, item)];
-      return [projectRow(g, item), ...item.rows.flatMap((x) => draw(x.row, x))];
+      return [projectRow(g, item), ...(this.folded.has(foldId(item)) ? [] : item.rows.flatMap((x) => draw(x.row, x)))];
     });
     const rows = collapsed
       ? list.flatMap((a, i) => withKids(a, null, i))

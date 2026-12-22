@@ -13,10 +13,12 @@ export const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // One row per listed Claude whose terminal is still live, has a pane to open
-// and has no agent in front again (agents() lists it then): { address, pane,
-// spaceId, space, detail, since, icon }. `detail` is the title Claude had when it went
-// to sleep, else its tab's label, never an automatic tab number. `agents`:
-// the addresses agents() lists (a Map or a Set); `tabLabels`: tab id → label.
+// and has no agent in front again (agents() lists it then): { asleep: true,
+// address, pane, space, space_name, detail, since, icon }. `asleep` tells it
+// from an agent in one list, and `space` (its id) and `space_name` are named
+// as agents() names them. `detail` is the title Claude had when it went to
+// sleep, else its tab's label, never an automatic tab number. `agents`: the
+// addresses agents() lists (a Map or a Set); `tabLabels`: tab id → label.
 export function sleepingRows({ value, terminals = [], panes = [], spaces = [], agents = new Map(), tabLabels = new Map() } = {}) {
   if (!isObject(value) || !Array.isArray(value.claudes)) return [];
   const icon = typeof value.icon === "string" && value.icon !== "" ? value.icon : null;
@@ -38,7 +40,7 @@ export function sleepingRows({ value, terminals = [], panes = [], spaces = [], a
     const telling = typeof label === "string" && label !== "" && !/^\d+$/.test(label) && label !== c.address;
     const detail = clean(typeof c.title === "string" ? c.title : "") || (telling ? label : null);
     const space = spaceOf.get(pane.tab);
-    rows.push({ address: c.address, pane: pane.pane, spaceId: space?.id ?? null, space: space?.name ?? "", detail, since: c.since, icon });
+    rows.push({ asleep: true, address: c.address, pane: pane.pane, space: space?.id ?? null, space_name: space?.name ?? "", detail, since: c.since, icon });
   }
   return rows;
 }
