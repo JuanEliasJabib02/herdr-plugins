@@ -1,24 +1,25 @@
 // The New workspace dialog (D12–D17): Orca's Create worktree for Herdr. A
 // project, a name (or #issue, a GitHub or Jira link), the base it starts
-// from, the agent, and "Also create in": the same branch as a worktree in
-// other projects of the group, which the agent is given access to. Only the
-// primary gets a space (S16). A project's default base is its saved one
-// (D37) when git has it, else origin's; a successful Create remembers the
-// primary's (rememberBase). What it decides lives in new-workspace-model.js;
-// this file draws it and runs it.
+// from, the agent, an optional Nota (the task's note), and "Also create in":
+// the same branch as a worktree in other projects of the group, which the
+// agent is given access to. Only the primary gets a space (S16). A project's
+// default base is its saved one (D37) when git has it, else origin's; a
+// successful Create remembers the primary's (rememberBase). What it decides
+// lives in new-workspace-model.js; this file draws it and runs it.
 
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { theme, props, run, openOverlay, closeOverlay, spaces, panes, home, appHome, knownAgents, exec, notify, pickFolder } from "herdr";
 import { MOD, WORKTREE_ROOT, icon } from "./config.js";
-import { matchSpaces, findProject, normPath, addProject } from "./lib.js";
+import { matchSpaces, findProject, normPath, addProject, NOTES_MAX } from "./lib.js";
 import * as store from "./store.js";
 import * as G from "./git.js";
 import {
   parseInput, freeName, nameTaken, worktreePath, repoName, baseChoices, baseFor, rememberBase,
   agentChoices, defaultAgent, takesDirs, projectChoices, companionChoices, initialProject, clashError, createWorkspace,
-  claudeSettingsPath,
+  claudeSettingsPath, noteError, noteWrite,
 } from "./new-workspace-model.js";
+import { noteKeyOfBranch } from "./task-model.js";
 
 // The most rows an open select shows before it scrolls; the Default
 // branch… menu (base-menu.js) shows as many.
@@ -59,6 +60,7 @@ export default class NewWorkspace {
     this.bases = {}; // repo path -> { def, origin, recent, gone }; def undefined: looking, null: not git
     this.open = null; // the open list: "project" | "base" | "agent"
     this.text = "";
+    this.noteText = ""; // the Nota typed
     this.free = ""; // the name the last check found free in every repo
     this.seq = 0; // the latest name check; older ones are dropped
     this.busy = false; // a create is running: no second one
@@ -75,12 +77,24 @@ export default class NewWorkspace {
       cx.notify();
     });
     // ⌘↵ creates; a plain Enter doesn't, so the chips can still be picked.
-    this.input.on("submit", (e, cx) => {
+    const submit = (e, cx) => {
       if (e?.secondary) this.submit(cx);
-    });
+    };
+    this.input.on("submit", submit);
     this.inputFocused = true;
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
+    this.note = InputState.new({ placeholder: "e.g. filtros del catálogo" });
+    this.note.on("change", (_e, cx) => {
+      this.noteText = this.note.value();
+      this.error = "";
+      this.done = "";
+      cx.notify();
+    });
+    this.note.on("submit", submit);
+    this.noteFocused = false;
+    this.note.on("focus", (_e, cx) => { this.noteFocused = true; cx.notify(); });
+    this.note.on("blur", (_e, cx) => { this.noteFocused = false; cx.notify(); });
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     this.handle = cx.focus_handle();
@@ -244,7 +258,7 @@ export default class NewWorkspace {
     const clash = this.clash();
     if (clash) return clash;
     if (!parseInput(this.text).name) return "Type a name.";
-    return "";
+    return noteError(this.noteText);
   }
 
   submit(cx) {
@@ -253,6 +267,7 @@ export default class NewWorkspace {
       primary: this.primary(), companions: this.companionProjects(), text: this.text, base: this.base,
       agent: this.agent(), access: this.access, root: WORKTREE_ROOT, home: home(), settings: claudeSettingsPath(appHome()),
     };
+    const note = this.noteText; // as it was at Create
     this.busy = true;
     this.error = "";
     this.warnings = [];
@@ -269,6 +284,10 @@ export default class NewWorkspace {
       }
       this.busy = false;
       this.warnings = r.warnings ?? [];
+      // The Nota, once a worktree of that name is there: after a failure too,
+      // since what was made stays.
+      const write = r.created?.length ? noteWrite(noteKeyOfBranch(r.name), note) : null;
+      if (write && store.setNote(write.key, write.note) === "full") this.warnings.push(`${NOTES_MAX} notes is the most: this one wasn't saved.`);
       if (!r.ok) {
         this.error = r.error;
         this.created = r.created ?? [];
@@ -283,9 +302,11 @@ export default class NewWorkspace {
         if (before) run("space.select", { id: before });
         this.done = `Created ${r.name}${r.created.length > 1 ? ` in ${r.created.map((s) => s.project).join(", ")}` : ""}.`;
         this.text = "";
+        this.noteText = "";
         this.free = "";
         this.seq++;
         this.input.set_value("");
+        this.note.set_value("");
         this.input.focus();
       } else {
         if (this.warnings.length) notify({ title: `Created ${r.name}`, body: this.warnings.join("\n"), level: "warning", timeout: 8000 });
@@ -373,6 +394,11 @@ export default class NewWorkspace {
       .when(Boolean(hint), (el) => el.child(div().text_size(11).opacity(0.7).child(hint)));
   }
 
+  // A text input; `border` says whether it has the keyboard or is wrong.
+  field(t, state, border) {
+    return Input.new(state).h(36).px(10).rounded(8).border_1().border_color(border).bg(t.background).text_size(12.8).text_color(t.foreground);
+  }
+
   agentIcon(t, a) {
     if (!a.icon) return div().size(14).flex_none();
     return a.tint ? svg(a.icon).size(14).flex_none().text_color(t.foreground) : image(a.icon).size(14).flex_none();
@@ -447,6 +473,7 @@ export default class NewWorkspace {
     };
 
     const blocker = this.blocker();
+    const tooLong = noteError(this.noteText);
     const body = v_flex().id("nw-body").flex_1().min_h(0).px(18).pb(10).overflow_y_scrollbar()
       .child(h_flex().items_end().justify_between()
         .child(label("Project"))
@@ -459,10 +486,13 @@ export default class NewWorkspace {
           .child(svg(icon("folder-plus")).size(14)))))
       .child(projectSelect)
       .child(label("Name"))
-      .child(Input.new(this.input).h(36).px(10).rounded(8).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .child(this.field(t, this.input, this.inputFocused ? t.accent : t.input))
       .child(div().pt(6).text_size(11.5).text_color(t.dim).truncate().child(live))
       .when(taken, (el) => el.child(div().pt(2).text_size(11.5).text_color(t.dim).child(`${parsed.name} is taken in one of the repos.`)))
       .when(Boolean(parsed.task) && Boolean(agent.run), (el) => el.child(div().pt(2).text_size(11.5).text_color(t.dim).truncate().child(`The agent starts with: ${parsed.task}`)))
+      .child(label("Nota (optional)"))
+      .child(this.field(t, this.note, tooLong ? t.blocked : this.noteFocused ? t.accent : t.input))
+      .when(Boolean(tooLong), (el) => el.child(div().pt(6).text_size(11.5).text_color(t.blocked).child(tooLong)))
       .child(h_flex().gap(12).items_start()
         .child(v_flex().flex_1().min_w(0).child(label("Create from")).child(baseSelect)
           .when(Boolean(gone), (el) => el.child(div().pt(4).text_size(11.5).text_color(t.muted).truncate().child(gone))))
@@ -510,7 +540,7 @@ function focusedProject() {
 // first project.
 export function openNewWorkspace(projectPath) {
   const project = projectPath && typeof projectPath === "object" ? projectPath.path : projectPath;
-  return openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 560, height: 600, props: { view: "new-workspace", project: project ?? null } });
+  return openOverlay({ mod: MOD, kind: "dialog", modal: true, width: 560, height: 676, props: { view: "new-workspace", project: project ?? null } });
 }
 
 export const commands = {

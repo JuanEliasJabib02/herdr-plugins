@@ -16,6 +16,7 @@ import {
   agentChoices, defaultAgent, agentArgv,
   projectChoices, companionChoices, initialProject,
   creationPlan, pathClashes, clashError, gitOps, nameTaken, createWorkspace,
+  noteError, noteWrite,
 } from "../mods/projects/new-workspace-model.js";
 import { resumeFlags } from "../../agent-sleep/mods/agent-sleep/resume.js";
 
@@ -588,4 +589,19 @@ test("pins: git.js keeps its T2 exports; new-workspace.js keeps what main.js and
   assert.match(nw, /export function openNewWorkspace\(projectPath\)/);
   assert.match(nw, /export const commands = \{[\s\S]*"new-workspace":/);
   assert.match(nw, /kind: "dialog", modal: true/);
+});
+
+// ── The Nota field (task-note-required D6) ─────────────────────────────────
+
+test("New workspace note: noteWrite gives the key and the note collapsed; none for an empty note or no key", () => {
+  assert.deepEqual(noteWrite("AX-1", "  filtros \n del catálogo "), { key: "AX-1", note: "filtros del catálogo" });
+  for (const empty of ["", "  ", "\n"]) assert.equal(noteWrite("AX-1", empty), null, JSON.stringify(empty));
+  assert.equal(noteWrite(null, "pagos"), null);
+});
+
+test("New workspace note: over 30 characters it is refused, never cut", () => {
+  assert.equal(noteError(""), "");
+  assert.equal(noteError("x".repeat(30)), "");
+  assert.equal(noteError("x".repeat(31)), "The note is over 30 characters.");
+  assert.equal(noteWrite("AX-1", "x".repeat(31)), null);
 });

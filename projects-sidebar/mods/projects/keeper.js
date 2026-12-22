@@ -18,7 +18,8 @@
 // It is also the mod's only listener (D7, T8): a key command reaches one
 // shown copy only, the first one started (T0b item 2), and this one starts
 // with the window, so every `projects.<name>` runs here, the sidebar shown
-// or not (listen). Its own commands are the space keys, which skip Inicio.
+// or not (listen). Its own commands are the space keys, which skip Inicio,
+// and set-note:, herdr-space's note for a new worktree's task.
 
 import { div } from "gpui-kit";
 import { run, spaces, panes, home, window, machines, nextCommand } from "herdr";
@@ -27,6 +28,7 @@ import {
   ensureInicio, inicioState, look, shouldSelect, targetIndex, newGuard, canMove, moved, observe, localReady,
   SPACE_COMMANDS, spaceTarget,
 } from "./inicio-model.js";
+import { parseCommand, parseSetNote } from "./lib.js";
 
 // A look this often, besides one each time the copy is drawn (spaces()
 // changed): a pause running out, a hidden status row.
@@ -48,11 +50,23 @@ function inicioId(sp, ps) {
 // space.select:N does, over the order without Inicio (inicio-model.js
 // spaceTarget), so the keys act as they did before Inicio. A key with
 // nothing to change runs nothing.
-export const commands = Object.fromEntries(SPACE_COMMANDS.map((name) => [name, () => {
+const spaceKeys = Object.fromEntries(SPACE_COMMANDS.map((name) => [name, () => {
   const sp = spaces();
   const id = spaceTarget(name, sp, inicioId(sp, panes()));
   if (id) run("space.select", { id });
 }]));
+
+export const commands = {
+  ...spaceKeys,
+  // `herdr-app do 'projects.set-note:<branch>=<note>'` (task-note-required
+  // D1): only adds (store.js addNote). The reply to `do` says nothing about
+  // the note, so herdr-space reads it back from the stored key.
+  "set-note:": ({ arg }) => {
+    const { branch, note } = parseSetNote(arg);
+    const why = store.addNote(branch, note);
+    if (why) log(`set-note ignored for "${branch}": ${why}`);
+  },
+};
 
 export default class Keeper {
   init(_props, cx) {
@@ -141,19 +155,20 @@ export default class Keeper {
   // The mod's command loop, moved here from the tree's copy (D7, T0b item
   // 2): main.js starts it in this copy only, with `commands`, the mod's
   // table (main.js COMMANDS), so no other copy waits on nextCommand(). A
-  // handler gets { cx, copy } and keeps no copy's state: it reads and writes
-  // the shared keys (store.js), which the tree's copy draws, and acts
-  // through herdr. Not tied to a window, as the look is: a command only
-  // comes from one, and a window that shows up later finds it listening.
+  // handler gets { cx, copy, arg } and keeps no copy's state: it reads and
+  // writes the shared keys (store.js), which the tree's copy draws, and acts
+  // through herdr. Not tied to a window, as the look is: a command only comes
+  // from one, and a window that shows up later finds it listening.
   listen(cx, commands) {
     const copy = Math.random().toString(36).slice(2, 7);
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
+        const { key, arg } = parseCommand(c);
         // Only the table's own names: "toString" is no command.
-        const handler = Object.hasOwn(commands, c) ? commands[c] : null;
+        const handler = Object.hasOwn(commands, key) ? commands[key] : null;
         try {
-          if (handler) await handler({ cx, copy });
+          if (handler) await handler({ cx, copy, arg });
           else console.log(`projects: no command "${c}"`);
         } catch (e) {
           console.log(`projects: ${c} failed: ${e}`);

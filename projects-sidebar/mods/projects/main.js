@@ -83,10 +83,11 @@ const VIEWS = {
 };
 
 // Every key command of the mod ("projects.<name>" in keys.json, `herdr-app
-// do projects.<name>`, or run() from another copy), by name. A handler gets
-// { cx, copy }. They all run in the keeper's copy (keeper.js listen), so none
-// may rely on the state of the copy that defines it: only the shared keys
-// and herdr.
+// do projects.<name>`, or run() from another copy), by name; a name ending in
+// ":" takes an argument, "projects.<name>:<argument>". A handler gets
+// { cx, copy, arg }. They all run in the keeper's copy (keeper.js listen), so
+// none may rely on the state of the copy that defines it: only the shared
+// keys and herdr.
 const COMMANDS = { ...treeCommands, ...groupsCommands, ...newWorkspaceCommands, ...keeperCommands, ...projectMenuCommands };
 
 export default class Projects extends View {

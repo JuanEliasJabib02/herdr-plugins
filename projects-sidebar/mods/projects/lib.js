@@ -381,14 +381,19 @@ export function noteOf(notes, key) {
   return typeof notes[key] === "string" ? notes[key] : null;
 }
 
-// A note as it is stored: every run of whitespace, newlines included, one
-// space; trimmed; cut to NOTE_LENGTH characters; its end trimmed again.
-// "" means no note. Anything but a string is "".
+// Every run of whitespace, newlines included, one space; trimmed. Anything
+// but a string is "".
+const collapseNote = (text) => (typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "");
+
+// A note as it is stored: collapsed (collapseNote); cut to NOTE_LENGTH
+// characters; its end trimmed again. "" means no note.
 export function normalizeNote(text) {
-  if (typeof text !== "string") return "";
-  const one = text.replace(/\s+/g, " ").trim();
-  return Array.from(one).slice(0, NOTE_LENGTH).join("").trimEnd();
+  return Array.from(collapseNote(text)).slice(0, NOTE_LENGTH).join("").trimEnd();
 }
+
+// Whether a note is over NOTE_LENGTH once collapsed: for those who refuse it
+// rather than cut it (set-note, New workspace's Nota).
+export const noteTooLong = (text) => Array.from(collapseNote(text)).length > NOTE_LENGTH;
 
 // A stored `projects.notes.v1` value as notes: the entries with a usable key
 // (isNoteKey) whose value is a string that normalizes to a note, each value
@@ -430,6 +435,38 @@ export function withNote(notes, key, text) {
 // stored: a new key with a note. Saving empty is never refused.
 export const notesFull = (notes, key, text) =>
   normalizeNote(text) !== "" && !Object.hasOwn(notes, key) && Object.keys(notes).length >= NOTES_MAX;
+
+// The command `projects.set-note:<branch>=<note>`, herdr-space's note for the
+// worktree it is about to make (task-note-required D1), only adds: { notes }
+// to save, or { why } it is ignored: no key, an empty note, one over
+// NOTE_LENGTH, a task that has one, or NOTES_MAX stored. Unlike withNote, it
+// never replaces, cuts or deletes.
+export function withNewNote(notes, key, text) {
+  if (!key) return { why: "the branch names no task" };
+  const note = normalizeNote(text);
+  if (!note) return { why: "the note is empty" };
+  if (noteTooLong(text)) return { why: `the note is over ${NOTE_LENGTH} characters` };
+  if (noteOf(notes, key) !== null) return { why: `${key} already has a note` };
+  if (notesFull(notes, key, note)) return { why: `${NOTES_MAX} notes are stored` };
+  return { notes: withNote(notes, key, note) };
+}
+
+// A key command as the keeper looks it up in the mod's table (D1): a name
+// alone, or "<name>:<argument>" split at the first ":", whose key keeps the
+// ":" ("set-note:"), so a command that takes no argument never gets one.
+export function parseCommand(raw) {
+  const text = String(raw);
+  const cut = text.indexOf(":");
+  return cut === -1 ? { key: text, arg: "" } : { key: text.slice(0, cut + 1), arg: text.slice(cut + 1) };
+}
+
+// set-note's argument, "<branch>=<note>", split at the first "=": a branch
+// name herdr-space takes holds none, and the note keeps its own. Without one
+// the note is empty.
+export function parseSetNote(arg) {
+  const cut = arg.indexOf("=");
+  return cut === -1 ? { branch: arg, note: "" } : { branch: arg.slice(0, cut), note: arg.slice(cut + 1) };
+}
 
 // The shared() writes that save `next` over the stored `projects.notes.v1`
 // value (`raw`), as ordered [key, value] pairs, like registryWrites: none

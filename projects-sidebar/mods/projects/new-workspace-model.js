@@ -6,7 +6,7 @@
 // and the file check are passed in (M/git.js binds them to Herdr's exec;
 // tests pass a real git), like lib.js's repo resolution.
 
-import { normPath, baseName, activeGroup, findProject, setProjectBase } from "./lib.js";
+import { normPath, baseName, activeGroup, findProject, setProjectBase, normalizeNote, noteTooLong, NOTE_LENGTH } from "./lib.js";
 
 // ── Names (D12) ────────────────────────────────────────────────────────────
 
@@ -105,6 +105,21 @@ export const worktreePath = (root, repoName, name, home) => normPath(`${normPath
 
 // The folder name a project's workspaces go under.
 export const repoName = (project) => project.name || baseName(project.path);
+
+// ── The Nota field (task-note-required D6) ─────────────────────────────────
+
+// Why the typed note can't be saved, or "": over NOTE_LENGTH characters it is
+// refused, never cut. Empty is fine.
+export const noteError = (text) => (noteTooLong(text) ? `The note is over ${NOTE_LENGTH} characters.` : "");
+
+// What Create writes for the typed Nota: { key, note }, under `key` (the task
+// of the name the workspace got: task-model.js noteKeyOfBranch), replacing an
+// older note (a person typed it). null when there is nothing to write: no
+// note (store.setNote deletes on an empty one), one too long, or no task key.
+export function noteWrite(key, text) {
+  const note = normalizeNote(text);
+  return key && note && !noteError(text) ? { key, note } : null;
+}
 
 // ── Bases (D13) ────────────────────────────────────────────────────────────
 

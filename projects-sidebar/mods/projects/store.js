@@ -17,8 +17,9 @@ import { parsePrs } from "./pr-model.js";
 import {
   KEYS, changed, normPath,
   parseRegistry, registryWrites, parseUi, withCollapsed, withTaskCollapsed, withHideSleeping, withExceptMain, parseCache, parseAgents,
-  parseNotes, withNote, notesFull, notesWrites,
+  parseNotes, withNote, withNewNote, notesFull, notesWrites,
 } from "./lib.js";
+import { noteKeyOfBranch } from "./task-model.js";
 import { parseInicio, inicioValue } from "./inicio-model.js";
 
 function write(key, value) {
@@ -104,23 +105,39 @@ export function saveWorktrees(project, list) {
 }
 
 // ── projects.notes.v1: a task's note (D34) ─────────────────────────────────
-// Read through lib.js noteKeyOf and noteOf; written by the note dialog, and
-// cleared by delete-task.js after a full Delete task.
+// Read through lib.js noteKeyOf and noteOf; written by the note dialog, by
+// New workspace's Nota and by the set-note command (keeper.js), and cleared
+// by delete-task.js after a full Delete task.
 
 export const notes = () => parseNotes(shared(KEYS.notes));
 
-// Sets, replaces or (empty) removes a task's note. Like saveRegistry, a
-// stored value that didn't read back as itself goes to
-// projects.notes.v1.backup first, only into an empty backup (lib.js
-// notesWrites). "saved"; "same" when nothing changed; "full" when it is a
-// new note and 500 are stored (nothing is written).
+// Saves `next` over the stored value `raw`. Like saveRegistry, a stored value
+// that didn't read back as itself goes to projects.notes.v1.backup first,
+// only into an empty backup (lib.js notesWrites).
+function writeNotes(raw, next) {
+  for (const [k, value] of notesWrites(raw, shared(KEYS.notesBackup), next)) setShared(k, value);
+}
+
+// Sets, replaces or (empty) removes a task's note. "saved"; "same" when
+// nothing changed; "full" when it is a new note and 500 are stored (nothing
+// is written).
 export function setNote(key, text) {
   const raw = shared(KEYS.notes);
   const now = parseNotes(raw);
   const next = withNote(now, key, text);
   if (next === now) return notesFull(now, key, text) ? "full" : "same";
-  for (const [k, value] of notesWrites(raw, shared(KEYS.notesBackup), next)) setShared(k, value);
+  writeNotes(raw, next);
   return "saved";
+}
+
+// Adds the note of the task a worktree on `branch` belongs to, when it has
+// none (lib.js withNewNote): "" when saved, else why it was ignored.
+export function addNote(branch, text) {
+  const raw = shared(KEYS.notes);
+  const added = withNewNote(parseNotes(raw), noteKeyOfBranch(branch), text);
+  if (added.why) return added.why;
+  writeNotes(raw, added.notes);
+  return "";
 }
 
 // ── projects.agents.v1: the last knownAgents() result ──────────────────────
