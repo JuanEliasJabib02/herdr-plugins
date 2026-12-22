@@ -5,10 +5,10 @@
 // what its outcome does, and when the task's note goes (D36).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyRegistry, addProject, addGroup, setOrganize, selectGroup } from "../mods/projects/lib.js";
+import { emptyRegistry, addProject, addGroup, setOrganize, selectGroup, noteKeyOf } from "../mods/projects/lib.js";
 import { buildTree } from "../mods/projects/tree-model.js";
 import {
-  findTicket, taskKeyOf, buildTaskTree, groupMenuItems, taskMenuItems, SERVERS_LANE, NO_TASK_LANE,
+  findTicket, taskKeyOf, noteKeyOfBranch, buildTaskTree, groupMenuItems, taskMenuItems, SERVERS_LANE, NO_TASK_LANE,
   laneTargets, deleteTaskPrompt, deleteTaskOutcome, taskStillUsed, agentTaskDelete, withTaskDelete,
 } from "../mods/projects/task-model.js";
 
@@ -470,4 +470,56 @@ test("taskStillUsed: another non-main checkout with the task's key, names compar
   assert.equal(taskStillUsed(CACHE, "logout"), false);
   assert.equal(taskStillUsed({}, "login"), false);
   assert.equal(taskStillUsed(null, "login"), false);
+});
+
+// ── The note key of a branch (task-note-required D1, D4) ───────────────────
+
+// D4's table, row for row the one in herdr-space's suite (my-mac-scripts,
+// tests/herdr-space.sh), which computes the same key in Python: a drift fails
+// a test. null: no key.
+const NOTE_KEYS = [
+  ["AX-4300", "AX-4300"],
+  ["ax-4300", "AX-4300"],
+  ["feat-AX-12-x", "AX-12"],
+  ["ax3356", "AX-3356"],
+  ["vue3", "vue3"],
+  ["release-2024", "release-2024"],
+  ["md5", "md5"],
+  ["14-e2e", "14-e2e"],
+  ["Agents-By-Project", "agents-by-project"],
+  ["team-1/ax-3356", "AX-3356"],
+  ["team-1/fix", "TEAM-1"],
+  ["feat/Login", "login"],
+  ["none", null],
+  ["Constructor", null],
+  ["prototype", null],
+  ["__proto__", null],
+];
+// The plugin's own cases, beyond the shared table.
+const MORE_NOTE_KEYS = [
+  ["ax_12", "AX-12"],
+  ["login-2", "LOGIN-2"], // New workspace's suffix for a taken name reads as a ticket
+  ["AX-1-fix-2", "AX-1"],
+  ["AX-1/retry", "AX-1"],
+  ["AX-1/AX-2", "AX-2"],
+  ["None", null],
+  ["PROTOTYPE", null],
+  ["__PROTO__", null],
+];
+
+test("note keys: the D4 table of branch → key, the key the sidebar files a worktree on that branch under", () => {
+  const sidebar = (branch) => {
+    const t = taskKeyOf(wt("app", branch, branch));
+    return t ? noteKeyOf(`task:${t.kind === "ticket" ? t.key : t.key.toLowerCase()}`) : null;
+  };
+  for (const [branch, key] of [...NOTE_KEYS, ...MORE_NOTE_KEYS]) {
+    assert.equal(noteKeyOfBranch(branch), key, branch);
+    assert.equal(sidebar(branch), key, `the sidebar's own, ${branch}`);
+  }
+});
+
+test("note keys: a name over 200 characters or no branch has none", () => {
+  assert.equal(noteKeyOfBranch("z".repeat(200)), "z".repeat(200));
+  assert.equal(noteKeyOfBranch("z".repeat(201)), null);
+  assert.equal(noteKeyOfBranch(""), null);
 });

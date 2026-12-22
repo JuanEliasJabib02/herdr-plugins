@@ -8,6 +8,9 @@
 // T8: the space keys over the order without Inicio, and the keeper as the
 // mod's only listener (T0b item 2), run against the mod's real copies
 // (main.js) with herdr, gpui-kit and gpui-base faked.
+//
+// task-note-required T1, on the same copies: `projects.set-note:<branch>=<note>`
+// through the keeper's loop (D1), and New workspace's Nota (D6).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -46,7 +49,12 @@ function importedFrom(spec) {
   return [...names];
 }
 const INERT = `const inert = new Proxy(function () {}, { get: (_, k) => (k === "then" ? undefined : inert), apply: () => inert, construct: () => inert });`;
-const gpui = (spec) => [INERT, ...importedFrom(spec).map((n) => (n === "View" ? "export class View {}" : `export const ${n} = inert;`))].join("\n");
+// InputState.new answers a test's own input while one is set (fakeInput).
+const GPUI_FAKES = {
+  View: "export class View {}",
+  InputState: "export const InputState = { new: (o) => globalThis.__projectsInput?.(o) ?? inert };",
+};
+const gpui = (spec) => [INERT, ...importedFrom(spec).map((n) => GPUI_FAKES[n] ?? `export const ${n} = inert;`)].join("\n");
 const FAKES = {
   herdr: importedFrom("herdr").map((n) => `export const ${n} = (...a) => globalThis.__projectsHerdr(${JSON.stringify(n)}, a);`).join("\n"),
   "gpui-kit": gpui("gpui-kit"),
@@ -60,6 +68,7 @@ let fake = {};
 globalThis.__projectsHerdr = (name, args) => (fake[name] ? fake[name](...args) : undefined);
 const { default: Projects } = await import("../mods/projects/main.js");
 const { menuOf } = await import("../mods/projects/workspace-menu.js");
+const store = await import("../mods/projects/store.js");
 
 const HOME = "/Users/demo";
 const WT = "/Users/demo/orca/workspaces/app/feat-login";
@@ -687,7 +696,7 @@ async function copyOf(w, view, extra = {}) {
   w.props = view ? { view, ...extra } : null;
   const cx = {
     spawn: (fn) => fn(cx)?.catch?.(() => {}),
-    timer: { every: (_ms, fn) => w.timers.push(() => fn(cx)) },
+    timer: { every: (_ms, fn) => w.timers.push(() => fn(cx)), after() {} },
     sleep: () => Promise.resolve(),
     notify() {},
     focus_handle: () => ({ focus() {} }),
@@ -877,6 +886,221 @@ test("every projects.* key in keys.json has a command in the keeper", async (t) 
   await copyOf(w, "keeper");
   for (const a of actions) await send(w, a.slice("projects.".length));
   assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]).filter((l) => /no command|failed/.test(l)), []);
+});
+
+// ── herdr-space's note, as a key command (task-note-required D1, D4) ──────
+
+const NOTES = "projects.notes.v1";
+
+// A keeper copy in a new world, `notes` already stored, its log lines kept.
+async function keeperWithNotes(t, notes) {
+  const log = t.mock.method(console, "log", () => {});
+  const w = world();
+  if (notes) w.shared[NOTES] = notes;
+  await copyOf(w, "keeper");
+  return { w, lines: () => log.mock.calls.map((c) => c.arguments[0]) };
+}
+
+test("set-note: the keeper's loop files herdr-space's note under the branch's task, and goes on after it", async (t) => {
+  const { w, lines } = await keeperWithNotes(t);
+  await send(w, "set-note:AX-1=filtros del catálogo");
+  await send(w, 'set-note:feat/Login=a: ñ "x" 100%');
+  assert.deepEqual(w.shared[NOTES], { "AX-1": "filtros del catálogo", login: 'a: ñ "x" 100%' });
+  assert.deepEqual(lines(), [], "stored: nothing to say");
+  await send(w, "group2");
+  assert.equal(w.shared["projects.v1"].activeGroup, "g2");
+});
+
+test("set-note: AX-1=a=b keeps a=b, split at the first =", async (t) => {
+  const { w } = await keeperWithNotes(t);
+  await send(w, "set-note:AX-1=a=b");
+  assert.deepEqual(w.shared[NOTES], { "AX-1": "a=b" });
+});
+
+test("set-note: an existing note stays, never replaced, also for another branch of the task", async (t) => {
+  const { w, lines } = await keeperWithNotes(t, { "AX-2": "mía" });
+  await send(w, "set-note:AX-2=otra");
+  await send(w, "set-note:ax-2-fix=otra más");
+  assert.deepEqual(w.shared[NOTES], { "AX-2": "mía" });
+  assert.equal(lines().length, 2);
+  assert.match(lines()[0], /set-note.*"AX-2".*AX-2 already has a note/);
+});
+
+test("set-note: a note of 31 characters is ignored, never cut; 30 code points after collapsing whitespace are stored", async (t) => {
+  const { w, lines } = await keeperWithNotes(t);
+  await send(w, `set-note:AX-3=${"x".repeat(31)}`);
+  assert.equal(w.shared[NOTES], undefined, "nothing written");
+  assert.match(lines()[0], /set-note.*"AX-3".*over 30 characters/);
+  await send(w, `set-note:AX-3=  ${"🚀".repeat(14)}  \n ${"y".repeat(15)}  `);
+  assert.deepEqual(w.shared[NOTES], { "AX-3": `${"🚀".repeat(14)} ${"y".repeat(15)}` });
+});
+
+test("set-note: no key or an empty note is ignored with a log line", async (t) => {
+  const { w, lines } = await keeperWithNotes(t);
+  for (const arg of ["none=x", "Constructor=x", "__proto__=x", "=x", "AX-4=", "AX-4=  \n ", "AX-4"]) await send(w, `set-note:${arg}`);
+  assert.equal(w.shared[NOTES], undefined, "nothing written");
+  assert.equal(lines().length, 7);
+  for (const line of lines().slice(0, 4)) assert.match(line, /set-note.*the branch names no task/);
+  for (const line of lines().slice(4)) assert.match(line, /set-note.*"AX-4".*the note is empty/);
+});
+
+test("set-note: a stored note value that didn't read back as itself goes to projects.notes.v1.backup first", async (t) => {
+  const { w } = await keeperWithNotes(t, { "AX-5": 7 });
+  await send(w, "set-note:AX-6=nueva");
+  assert.deepEqual(w.shared["projects.notes.v1.backup"], { "AX-5": 7 });
+  assert.deepEqual(w.shared[NOTES], { "AX-6": "nueva" });
+});
+
+test("set-note's argument reaches no other command: group2:x and a bare set-note stay unknown", async (t) => {
+  const { w, lines } = await keeperWithNotes(t);
+  await send(w, "group2:x");
+  await send(w, "set-note");
+  assert.equal(w.shared["projects.v1"].activeGroup, "g1");
+  assert.equal(w.shared[NOTES], undefined);
+  assert.deepEqual(lines(), ['projects: no command "group2:x"', 'projects: no command "set-note"']);
+});
+
+test("the note dialog's setNote still replaces, cuts at 30, deletes on empty and backs a malformed value up first", () => {
+  const w = world();
+  w.shared[NOTES] = { "AX-1": "vieja", "AX-2": 7 };
+  assert.equal(store.setNote("AX-1", "x".repeat(31)), "saved");
+  assert.deepEqual(w.shared[NOTES], { "AX-1": "x".repeat(30) });
+  assert.deepEqual(w.shared["projects.notes.v1.backup"], { "AX-1": "vieja", "AX-2": 7 });
+  assert.equal(store.setNote("AX-1", ""), "saved");
+  assert.deepEqual(w.shared[NOTES], {});
+  assert.equal(store.setNote("AX-1", ""), "same");
+});
+
+// ── New workspace's Nota (task-note-required D6) ──────────────────────────
+
+const PRIMARY = "/code/app";
+const madeAt = (name) => `${HOME}/orca/workspaces/app/${name}`;
+
+// One gpui-base input a test types into; `placeholder` tells which it is.
+function fakeInput({ placeholder = "" } = {}) {
+  const on = {};
+  let value = "";
+  return {
+    placeholder,
+    on: (name, fn) => { on[name] = fn; },
+    value: () => value,
+    set_value: (v) => { value = v; },
+    focus() {},
+    type(text, cx) { value = text; on.change?.({}, cx); },
+    enter(cx) { on.submit?.({ secondary: true }, cx); },
+  };
+}
+
+// git and `test -e` for a Create: origin/main, no branch taken, `taken` the
+// folders there; `git worktree add` fails in the repo `fail`.
+const fakeExec = (w, { taken = [], fail } = {}) => async (program, args, options) => {
+  const answer = (code, stdout = "") => ({ code, stdout, stderr: code ? "fatal: no" : "" });
+  if (program === "test") return answer(taken.includes(args[1]) ? 0 : 1);
+  if (args[0] === "worktree") {
+    if (options.cwd === fail) return answer(128);
+    w.added.push(options.cwd);
+    return answer(0);
+  }
+  const head = args[0] === "symbolic-ref" || args.includes("refs/remotes/origin/main");
+  return answer(0, head ? "refs/remotes/origin/main" : "");
+};
+
+// The New workspace dialog on app, as Herdr opens it: { w, view, cx, name
+// (the Name input), note (the Nota input) }.
+async function dialog({ notes, registry, ...git } = {}) {
+  const w = world();
+  w.added = [];
+  if (notes) w.shared[NOTES] = notes;
+  if (registry) w.shared["projects.v1"] = registry;
+  fake.exec = fakeExec(w, git);
+  fake.appHome = () => "/Users/demo/.config/herdr-app";
+  const inputs = [];
+  globalThis.__projectsInput = (o) => {
+    const input = fakeInput(o);
+    inputs.push(input);
+    return input;
+  };
+  const copy = await copyOf(w, "new-workspace", { project: PRIMARY, overlay: "o9" });
+  globalThis.__projectsInput = undefined;
+  const cx = { spawn: (fn) => fn(cx)?.catch?.(() => {}), notify() {}, sleep: () => Promise.resolve() };
+  return {
+    w, cx, view: copy.view,
+    name: inputs.find((i) => i.placeholder.startsWith("Name")),
+    note: inputs.find((i) => !i.placeholder.startsWith("Name")),
+  };
+}
+
+// Types the name (and the note, when given) and presses ⌘↵.
+async function create(d, name, note) {
+  d.name.type(name, d.cx);
+  if (note !== undefined) {
+    assert.ok(d.note, "New workspace has a Nota input");
+    d.note.type(note, d.cx);
+  }
+  await settle();
+  d.name.enter(d.cx);
+  await settle();
+}
+
+const spaceNews = (w) => w.runs.filter(([n]) => n === "space.new").map(([, a]) => a);
+
+test("New workspace: an empty Nota leaves the task's note as it is", async () => {
+  const d = await dialog({ notes: { "AX-7": "mía" } });
+  await create(d, "AX-7 filtros");
+  assert.deepEqual(spaceNews(d.w), [{ folder: madeAt("AX-7-filtros"), name: "AX-7-filtros" }], "created as before");
+  assert.deepEqual(d.w.shared[NOTES], { "AX-7": "mía" });
+  assert.deepEqual(d.w.closed, ["o9"]);
+});
+
+test("New workspace: a typed Nota replaces the task's note; a blank one leaves it", async () => {
+  const d = await dialog({ notes: { "AX-7": "vieja" } });
+  await create(d, "AX-7 filtros", "  filtros del\n catálogo ");
+  assert.deepEqual(d.w.shared[NOTES], { "AX-7": "filtros del catálogo" });
+  const blank = await dialog({ notes: { "AX-7": "mía" } });
+  await create(blank, "AX-7 filtros", "   ");
+  assert.equal(spaceNews(blank.w).length, 1);
+  assert.deepEqual(blank.w.shared[NOTES], { "AX-7": "mía" });
+});
+
+test("New workspace: the note is stored under the created name, not the typed one", async () => {
+  const d = await dialog({ taken: [madeAt("login")] });
+  await create(d, "login", "pagos");
+  assert.deepEqual(spaceNews(d.w).map((a) => a.name), ["login-2"]);
+  assert.deepEqual(d.w.shared[NOTES], { "LOGIN-2": "pagos" }, "the key the sidebar gives login-2: a ticket");
+});
+
+test("New workspace: a note of 31 characters blocks Create, never cut", async () => {
+  const d = await dialog();
+  await create(d, "AX-8", "x".repeat(31));
+  assert.deepEqual(d.w.added, [], "nothing made");
+  assert.equal(d.view.blocker(), "The note is over 30 characters.");
+  assert.equal(d.note.value(), "x".repeat(31), "what was typed stays");
+  await create(d, "AX-8", "x".repeat(30));
+  assert.deepEqual(d.w.shared[NOTES], { "AX-8": "x".repeat(30) });
+});
+
+test("New workspace: Create more clears the Nota, so the next one doesn't inherit the note", async () => {
+  const d = await dialog();
+  d.view.more = true;
+  await create(d, "AX-9", "pagos");
+  assert.equal(d.note.value(), "");
+  await create(d, "AX-10");
+  assert.equal(spaceNews(d.w).length, 2);
+  assert.deepEqual(d.w.shared[NOTES], { "AX-9": "pagos" });
+});
+
+test("New workspace: the note is stored once any worktree of the name was made, not when none was", async () => {
+  const registry = { ...REG2, groups: [{ id: "g1", name: "Projects", projects: [{ path: PRIMARY, name: "app" }, { path: "/code/api", name: "api" }] }] };
+  const d = await dialog({ registry, fail: PRIMARY });
+  d.view.companions = ["/code/api"];
+  await create(d, "AX-11", "pagos");
+  assert.deepEqual(d.w.added, ["/code/api"], "the companion's worktree stays");
+  assert.deepEqual(spaceNews(d.w), []);
+  assert.deepEqual(d.w.shared[NOTES], { "AX-11": "pagos" });
+  const none = await dialog({ fail: PRIMARY });
+  await create(none, "AX-12", "pagos");
+  assert.deepEqual(none.w.added, []);
+  assert.equal(none.w.shared[NOTES], undefined);
 });
 
 // ── The workspace menu opened from another mod (projects-agents' rows) ────

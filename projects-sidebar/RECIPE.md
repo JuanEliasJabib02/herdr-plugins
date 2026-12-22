@@ -129,7 +129,8 @@ across repos.
     30 characters. Hovering the lane shows it as a tooltip, the note only.
     Notes live in Herdr only, per task across every group, and at most 500
     are kept: a new one past that is refused ("500 notes is the most;
-    remove one first.").
+    remove one first."). A note can also come with the workspace: New
+    workspace's "Nota", and the command `projects.set-note`.
   - The header gets a branch-icon button, "New workspace", next to Add
     project: the dialog opens on the focused space's project.
   - Hide sleeping leaves out the same workspaces as in Project mode: a lane
@@ -139,11 +140,14 @@ across repos.
   herdr-plugins) with the most urgent status among their workspaces. Group
   chips shrink to 26 px and center, and "+" hides. The tree's header shows
   its "+" only: the rail has no workspace rows to filter.
-- **New workspace dialog:** a 560 × 600 modal with these parts:
+- **New workspace dialog:** a 560 × 676 modal with these parts:
   - Project select: the current group's projects only (the space you're in); switch groups for another's.
   - Name input: takes a name, a branch, `#123`, or a GitHub issue / pull
     request or Jira link. Under it, a live line:
     `~/orca/workspaces/<repo>/<name> · branch <name> · from <base>`.
+  - "Nota (optional)": the task in a few words ("filtros del catálogo"),
+    saved as its note. Over 30 characters it says "The note is over 30
+    characters." and Create is off: it is never cut.
   - "Create from": the project's saved base (D37) marked "default" when
     origin still has it, else `origin/HEAD`'s target; origin's default
     labelled "origin's default"; then the 30 latest remote branches. A
@@ -491,8 +495,13 @@ across repos.
     sleep ("<workspace>: 1 terminal didn't stop"). Codex gets only the
     `--add-dir`s.
   - A pasted link also becomes the agent's first message: `Complete <url>`.
-  - Create more keeps the project, base and agent, clears the name and stays
-    open.
+  - The Nota is stored once a worktree with the new name is made (also when a
+    later one fails), under that name's task, over any older note: a person
+    typed it. The name that counts is the one made (`login-2` when `login`
+    is taken, which reads as the ticket LOGIN-2). Left empty, the task's note
+    stays as it is.
+  - Create more keeps the project, base and agent, clears the name and the
+    Nota, and stays open.
 - **What moves:** a worktree made or removed outside Herdr shows up within
   a moment (the repo's `.git/worktrees` is watched). A 60 s fallback runs
   while the window is in front.
@@ -740,6 +749,14 @@ across repos.
     `BADGE_KEYS` and `MENU_KEYS`.
 - **Commands:** `projects.add`, `projects.add-here`, `projects.new-workspace`,
   `projects.group1`..`projects.group3`, `projects.ping`,
+  `projects.set-note:<branch>=<note>` (the note of the task a worktree on
+  that branch will belong to, sent by herdr-space before it makes one:
+  `herdr-app do 'projects.set-note:AX-12=filtros del catálogo'`, split at the
+  first `=`. It only adds: an existing note stays, and an empty note, one
+  over 30 characters once its whitespace is collapsed, or a branch with no
+  task key (`none`, `constructor`) is ignored, with a line in the log. `do`
+  answers `{"ok": true}` either way, so the sender reads `projects.notes.v1`
+  to know),
   `projects.refresh-prs` (a PR round now, or one more after the one
   running: Mergear and Crear PR run it after theirs. It leaves the ask in
   `projects.prs-ask.v1`, and the tree in the window in front runs the

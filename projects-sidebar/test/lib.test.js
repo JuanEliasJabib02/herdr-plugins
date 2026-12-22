@@ -14,6 +14,7 @@ import {
   addProject, removeProject, moveProject, addGroup, renameGroup, deleteGroup, selectGroup, setOrganize, setProjectBase,
   parseUi, withCollapsed, withTaskCollapsed, withHideSleeping, withExceptMain, parseCache, parseAgents,
   noteKeyOf, noteOf, normalizeNote, parseNotes, withNote, notesFull, notesWrites,
+  parseCommand, parseSetNote, withNewNote, noteTooLong,
   resolveProject, parseWorktrees, listCheckouts,
   matchSpaces, checkoutAt, attentionByGroup,
 } from "../mods/projects/lib.js";
@@ -853,4 +854,38 @@ test("normPath: ~ expanded, backslashes and trailing slashes gone, root kept", (
   assert.equal(normPath("C:\\Users\\me\\code\\"), "C:/Users/me/code");
   assert.equal(normPath("/"), "/");
   assert.equal(normPath(null), "");
+});
+
+// ── herdr-space's note (task-note-required D1) ─────────────────────────────
+
+test("set-note: parseCommand keys a command that takes an argument by its name and \":\", split at the first one", () => {
+  assert.deepEqual(parseCommand("group1"), { key: "group1", arg: "" });
+  assert.deepEqual(parseCommand("set-note:AX-1=a: b"), { key: "set-note:", arg: "AX-1=a: b" });
+  assert.deepEqual(parseCommand("set-note"), { key: "set-note", arg: "" });
+  assert.deepEqual(parseCommand("set-note:"), { key: "set-note:", arg: "" });
+});
+
+test("set-note: parseSetNote splits <branch>=<note> at the first =, so the note keeps its own", () => {
+  assert.deepEqual(parseSetNote("AX-1=a=b"), { branch: "AX-1", note: "a=b" });
+  assert.deepEqual(parseSetNote("feat/login=  pagos "), { branch: "feat/login", note: "  pagos " });
+  assert.deepEqual(parseSetNote("AX-1="), { branch: "AX-1", note: "" });
+  assert.deepEqual(parseSetNote("AX-1"), { branch: "AX-1", note: "" });
+});
+
+test("set-note: withNewNote only adds, saying why when it doesn't: no key, empty, over 30, one there, 500 stored", () => {
+  const one = { "AX-1": "mía" };
+  assert.deepEqual(withNewNote(one, "AX-2", "  filtros \n del  catálogo "), { notes: { "AX-1": "mía", "AX-2": "filtros del catálogo" } });
+  assert.deepEqual(withNewNote(one, null, "x"), { why: "the branch names no task" });
+  assert.deepEqual(withNewNote(one, "AX-2", " \n "), { why: "the note is empty" });
+  assert.deepEqual(withNewNote(one, "AX-2", "x".repeat(31)), { why: "the note is over 30 characters" });
+  assert.deepEqual(withNewNote(one, "AX-1", "otra"), { why: "AX-1 already has a note" });
+  assert.deepEqual(withNewNote(manyNotes(500), "AX-501", "x"), { why: "500 notes are stored" });
+  assert.deepEqual(one, { "AX-1": "mía" }, "the notes given are left alone");
+});
+
+test("set-note: noteTooLong counts code points after collapsing whitespace", () => {
+  assert.equal(noteTooLong("x".repeat(30)), false);
+  assert.equal(noteTooLong("x".repeat(31)), true);
+  assert.equal(noteTooLong("🚀".repeat(30)), false, "an emoji is one");
+  assert.equal(noteTooLong(`  ${"a".repeat(14)} \n\n ${"b".repeat(15)}  `), false, "30 once collapsed");
 });

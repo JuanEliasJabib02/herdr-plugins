@@ -88,6 +88,11 @@ function laneKey(checkout) {
   return { lane: `${TASK}${task.key.toLowerCase()}`, kind: "name", label: task.key };
 }
 
+// The key the note of a worktree on `branch` is filed under, or null: the one
+// of the lane it goes to, its folder named after the branch. herdr-space
+// computes it the same way (task-note-required D1, D4).
+export const noteKeyOfBranch = (branch) => noteKeyOf(laneKey({ path: branch, branch }).lane);
+
 // A lane's place: tickets, then names, then No task, then Servers.
 const RANK = { ticket: 0, name: 1, none: 2, servers: 3 };
 
