@@ -42,8 +42,8 @@ test("one row per sleeping Claude, in agent-sleep's order: its space (id and nam
     ]),
   });
   assert.deepEqual(rows, [
-    { address: "t54", pane: "p2", spaceId: "s2", space: "claude-accounts", detail: "Carga automática", since: T, icon: MOON },
-    { address: "t4d", pane: "p1", spaceId: "s1", space: "lector-md", detail: "Lector de md sin mergear", since: T - 3_600_000, icon: MOON },
+    { asleep: true, address: "t54", pane: "p2", space: "s2", space_name: "claude-accounts", detail: "Carga automática", since: T, icon: MOON },
+    { asleep: true, address: "t4d", pane: "p1", space: "s1", space_name: "lector-md", detail: "Lector de md sin mergear", since: T - 3_600_000, icon: MOON },
   ]);
 });
 
@@ -73,7 +73,7 @@ test("left out: a terminal that is gone or not live, one without a pane, one wit
 test("an automatic tab number or the terminal's address says nothing; with no title and no named tab the row is its space alone", () => {
   const rows = sleepingRows({ ...world(), value: value([{ address: "t4d", title: "  ", since: T }]) });
   assert.equal(rows[0].detail, null);
-  assert.equal(rows[0].space, "lector-md");
+  assert.equal(rows[0].space_name, "lector-md");
   const w = world();
   w.tabLabels.set("tb2", "t54"); // a shell's title, seen live on 2026-11-09
   assert.equal(sleepingRows({ ...w, value: value([{ address: "t54", title: null, since: T }]) })[0].detail, null);
