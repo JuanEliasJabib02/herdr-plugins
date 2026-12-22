@@ -137,7 +137,7 @@ test("no rows, no items; the input list is left as it was", () => {
 
 // ── What a row says ─────────────────────────────────────────────────────────
 
-const says = { note: "filtros del catálogo", title: "fix login", project: "backend-action", detail: "Claude Code" };
+const says = { note: "filtros del catálogo", project: "backend-action", detail: "fix login" };
 
 test("S4: in a folder a row says its task's note beside its name", () => {
   assert.equal(moreOf({ title: false }, says), "filtros del catálogo");
@@ -149,16 +149,16 @@ test("moreOf: in a folder, a row whose worktree has other rows there says its ti
 
 test("moreOf: in a folder, with no note and no title to tell apart, the name is all", () => {
   assert.equal(moreOf({ title: false }, { ...says, note: null }), null);
-  assert.equal(moreOf({ title: true }, { ...says, note: null, title: null }), null);
+  assert.equal(moreOf({ title: true }, { ...says, note: null, detail: null }), null);
 });
 
 test("moreOf: a shared worktree's row with no title says the note", () => {
-  assert.equal(moreOf({ title: true }, { ...says, title: null }), "filtros del catálogo");
+  assert.equal(moreOf({ title: true }, { ...says, detail: null }), "filtros del catálogo");
 });
 
 test("moreOf: a lone row says its project, else its detail, and never its note", () => {
   assert.equal(moreOf(null, says), "backend-action");
-  assert.equal(moreOf(null, { ...says, project: null }), "Claude Code");
+  assert.equal(moreOf(null, { ...says, project: null }), "fix login");
   assert.equal(moreOf(null, { ...says, project: null, detail: null }), null);
 });
 

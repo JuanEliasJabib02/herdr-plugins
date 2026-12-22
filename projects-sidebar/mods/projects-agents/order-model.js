@@ -38,11 +38,11 @@ export function projectItems(rows, projectOf, worktreeOf) {
 }
 
 // What follows a row's space name. In a project folder (`under`, one of
-// projectItems' rows): its title when its worktree has other rows there, else
-// its task's note, else nothing. Alone (`under` null): its project's name, else
-// `detail`.
-export function moreOf(under, { note, title, project, detail }) {
-  if (under) return (under.title && title) || note || null;
+// projectItems' rows): `detail`, its own title, when its worktree has other rows
+// there, else its task's note, else nothing. Alone (`under` null): its project's
+// name, else `detail`.
+export function moreOf(under, { note, project, detail }) {
+  if (under) return (under.title && detail) || note || null;
   return project ?? detail ?? null;
 }
 

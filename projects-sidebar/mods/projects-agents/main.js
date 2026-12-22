@@ -424,10 +424,9 @@ export default class Agents extends View {
       // project row, its task's note goes there, or its title when the worktree
       // has other rows there (else they would read the same).
       const project = full ? projectOf(a.space, a.space_name) : null;
-      const tabTitle = titleOf(a);
       const note = noteOfSpace(a.space);
-      const more = moreOf(under, { note, title: tabTitle, project, detail: detail.get(a.address) });
-      const name = full ? a.space_name || label(a) : tabTitle;
+      const more = moreOf(under, { note, project, detail: detail.get(a.address) });
+      const name = full ? a.space_name || label(a) : titleOf(a);
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -470,7 +469,7 @@ export default class Agents extends View {
     // right-click opens its workspace's menu.
     const sleepRow = (s, under = null) => {
       const note = noteOfSpace(s.space);
-      const more = moreOf(under, { note, title: s.detail, project: projectOf(s.space, s.space_name), detail: s.detail });
+      const more = moreOf(under, { note, project: projectOf(s.space, s.space_name), detail: s.detail });
       return h_flex()
         .id(`zz-${s.address}`)
         .px(8)
