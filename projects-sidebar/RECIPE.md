@@ -699,8 +699,27 @@ across repos.
     `cd <dir> &&`; the tooltip has it whole, up to 400 characters), how long
     it has run and the ports it listens on ("12m · :8001"), and **Matar**.
     Matar asks first ("¿Seguro? Matar", for 4 s); a second click sends `TERM`
-    to the command's process group, and `KILL` 3 s later if it is still
-    there. A kill that fails says "No se pudo" on the row;
+    to the command's process group and to any group one of its processes leads
+    (a `timeout`, a detached child), and `KILL` 3 s later to each group still
+    there, whatever its processes are called by then. A kill that fails says
+    "No se pudo" on the row;
+  - a click on a process (not on Matar) opens what it is printing in a
+    dialog, 760 x 520 or what fits the window; Esc, a click beside it or its ✕
+    closes it. Its head has the agent's name and note, the whole command (up
+    to 3 lines), how long it has run, its ports and **Matar**, the same two
+    clicks as the row's. Its body is the end of the output in the mono font:
+    the last 64 KB of the file, read every second while the window shows, at
+    most its last 1000 lines, without the line the cut starts in, ANSI escapes
+    or control characters, and of a line rewritten with `\r` only its last
+    text. The view follows the end, through a zoom or a resize too, until you
+    scroll up: the text then stays as it was, however much is printed, and the
+    newest shows once you scroll back to the end. The text can't be selected.
+    When the process ends, "Terminó" takes Matar's place, the output stays and
+    the reading stops. A process whose Claude has exited is still running: it
+    keeps its Matar in the dialog. It says "Todavía no ha impreso nada" before the first output, and "La salida
+    de este proceso no se puede leer" when the command's stdout isn't a
+    regular file, can't be read, or the process ended before it was found. A
+    closed dialog still finishes a kill it started;
   - the header's pill is the total, its tooltip "7 procesos en 5 agentes ·
     ver solo esos". A click leaves only the rows and folders with processes,
     every one open and the folders unfolded; another click, folding a folder
@@ -718,12 +737,13 @@ across repos.
     line), so MCP servers, git or caffeinate don't. A command shows once it
     is 10 s old. A port is a command's when a process of its tree listens on
     it. Only this machine's agents have processes (never a Sleeping row, nor
-    a sub-agent without a pane). The reading, the names, the ports, the kill,
-    the filter and what is open are `processes-model.js`'s (pure, tested by
-    this plugin's suite, its copy of spotlight's `lsof` read held to it);
-    `main.js` draws them, reading every 5 s while the window shows and the
-    list isn't the rail. Its two icons are in `icons/` (collapse-all,
-    expand-all).
+    a sub-agent without a pane). The reading, the names, the ports, the
+    output, the kill, the filter and what is open are `processes-model.js`'s
+    (pure, tested by this plugin's suite, its copy of spotlight's `lsof` read
+    held to it); `main.js` draws the list, reading every 5 s while the window
+    shows and the list isn't the rail, and `process-output.js` draws the
+    dialog, a copy of the mod's view in an overlay (props `{ output }`). Its
+    two icons are in `icons/` (collapse-all, expand-all).
 
   Herdr never updates this copy, so a newer Herdr's changes to its agents
   list don't reach it. Herdr's Apache 2.0 license is in the folder.
@@ -1353,14 +1373,25 @@ the contract a publisher codes against.
   `ls-remote` when it opens, and Crear PR may `push`. It reads repo
   folders outside its own and writes worktrees under `~/orca/workspaces`.
   Change `WORKTREE_ROOT` in `config.js` to put them elsewhere.
-- **The Agents list runs `ps` and `lsof`, and Matar signals processes:**
-  every 5 s, `/usr/bin/env LC_ALL=en_US.UTF-8 ps -Awwo
+- **The Agents list runs `ps`, `lsof` and `tail`, and Matar signals
+  processes:** every 5 s, `/usr/bin/env LC_ALL=en_US.UTF-8 ps -Awwo
   pid=,ppid=,pgid=,etime=,command=` (it reads every process's command line
   and keeps only your agents' commands, in memory) and, only while there is
   one, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`. On Matar's second click it reads
-  `ps` again and runs `/bin/kill -TERM -- -<pid>` (then `-KILL`) only if that
-  pid is still the same process (parent, group and command line).
-- **Matar stops the whole command,** its children included, and can't be
+  `ps` again and, only if that pid is still the same process (group, command
+  line, and its parent the same or 1), runs `/bin/kill -TERM -- -<group>` (then
+  `-KILL`) for its group and for each group led by one of its descendants,
+  never Claude's own.
+- **The output dialog reads a file outside the mod's folder:** while it is
+  open it runs that `ps` every second (and the listeners' `lsof` every 5 s),
+  once `/usr/bin/env LC_ALL=en_US.UTF-8 lsof -a -p <pid> -d 1 -F ftn` to find
+  the file the command's stdout goes to (Claude Code's own
+  `/private/tmp/claude-<uid>/…/tasks/<id>.output`), then `tail -c 65536` of it
+  every second. What it shows stays on screen only, secrets the command
+  printed included. The path is lsof's, never taken from the command's text,
+  and only a regular file is read.
+- **Matar stops the whole command,** its children included (not one whose
+  parent had already exited and that has a group of its own), and can't be
   undone. A command the agent is still waiting on (not a background one) shows
   too once it is 10 s old, and Matar stops it.
 - **What the Agents list can't see:** a command that detaches itself
@@ -1487,11 +1518,13 @@ the contract a publisher codes against.
   passes on `mods/projects` and `mods/projects-agents`, and
   `scripts/check-views.sh projects-sidebar/mods/projects pr merge-menu
   merge-pr create-pr` on the PR card, Mergear's and Crear PR's views.
-- Ask a Claude in the Agents list to run `python3 -m http.server 8001` in the
-  background: once it is 10 s old its row has a pill with 1, and so does the
+- Ask a Claude in the Agents list to run `python3 -u -m http.server 8001` in
+  the background (without `-u` its first line waits in a buffer): once it is 10 s old its row has a pill with 1, and so does the
   header. A click on the row's pill shows the command, its time with `:8001`
-  and Matar; Matar, then "¿Seguro? Matar", and the pill goes and
-  `lsof -i :8001` lists nothing. With another one running, a click on the
+  and Matar; a click on the command opens the dialog with the server's
+  output, where a new request (`curl localhost:8001`) adds its line within a
+  second. Matar, then "¿Seguro? Matar", and the dialog says "Terminó" with
+  the output still there, the pill goes and `lsof -i :8001` lists nothing. With another one running, a click on the
   header's pill leaves only that agent, the button beside it closes and opens
   its processes, and what was left open is still open after Herdr restarts.
 - After `scripts/install.sh` and `layout.switch {name: "projects"}`, the

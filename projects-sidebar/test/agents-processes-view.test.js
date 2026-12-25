@@ -1,5 +1,5 @@
 // The background processes as the Agents list draws them (agent-processes
-// S1–S5): projects-agents/main.js driven through a fake Herdr and fake
+// S1–S5, and S7's modal): projects-agents/main.js driven through a fake Herdr and fake
 // gpui-kit modules (module.registerHooks, as keep-awake/test/popup.test.js
 // does): what it reads, draws, keeps and signals. Drawing for real is
 // `herdr-app check`'s and the live check's. Nothing here reaches a process.
@@ -14,7 +14,8 @@ const FAKES = {
     export const div = k("div"), svg = k("svg"), image = k("image");
     export class View {}`,
   "gpui-base": `const k = (n) => (...a) => globalThis.__paFake.el(n, ...a);
-    export const v_flex = k("v_flex"), h_flex = k("h_flex");`,
+    export const v_flex = k("v_flex"), h_flex = k("h_flex");
+    export const ScrollHandle = { new: () => globalThis.__paFake.scrollHandle() };`,
 };
 registerHooks({
   resolve: (spec, ctx, next) => (Object.hasOwn(FAKES, spec) ? { url: `fake:${spec}`, shortCircuit: true } : next(spec, ctx)),
@@ -83,15 +84,21 @@ const ORDER = ["t3", "t2", "t1"];
 // One world per copy: Herdr's live data and shared values, what the Mac runs
 // (ps, lsof, kill) and a cx. `storage` is localStorage, which outlives a copy.
 async function start({ running = RUNNING, storage = new Map(), width = 268, visible = true, check = false, psGate = null, killCode = 0 } = {}) {
-  const w = { running: [...running], storage, width, visible, check, psGate, killCode, execs: [], order: null, overlays: [], shared: new Map(Object.entries(WORKSPACES)), every: [], after: [], slept: [], stopped: 0, notifies: 0, errors: [] };
+  const w = { running: [...running], storage, width, visible, check, psGate, killCode, execs: [], order: null, overlays: [], closed: [], shared: new Map(Object.entries(WORKSPACES)), every: [], after: [], slept: [], tasks: [], stopped: 0, notifies: 0, errors: [] };
+  // What the modal reads: the shell's stdout as lsof names it, what tail reads
+  // there (null: it can't), the scroll area's position and the zoom.
+  Object.assign(w, { props: {}, stdout: "p10\nf1\ntREG\nn/tmp/tasks/a.output\n", output: "línea 1\nlínea 2\n", tailGate: null, settings: {}, scroll: { y: 0, view: 300, content: 300, calls: [] } });
+  w.tails = () => w.execs.filter((c) => c[0] === "tail").length;
   w.reads = () => w.execs.filter((c) => c.includes("ps")).length;
   w.kills = () => w.execs.filter((c) => c[0] === "/bin/kill").map((c) => c.slice(1));
   const cx = {
     notify: () => w.notifies++,
     stop_propagation: () => w.stopped++,
-    spawn: (f) => {
+    spawn: (f, opts) => {
+      w.tasks.push(opts);
       Promise.resolve().then(() => f(cx)).catch((e) => w.errors.push(e));
     },
+    focus_handle: () => ({ focus: () => {} }),
     sleep: async (ms) => w.slept.push(ms),
     timer: { every: (ms, f) => w.every.push({ ms, f }), after: (ms, f) => w.after.push({ ms, f }) },
   };
@@ -104,13 +111,19 @@ async function start({ running = RUNNING, storage = new Map(), width = 268, visi
     focused: () => null,
     run: () => null,
     theme: () => new Proxy({}, { get: (_t, k) => `#${String(k)}` }),
-    settings: () => ({}),
+    settings: () => w.settings,
+    scrollHandle: () => ({
+      offset: () => ({ x: 0, y: w.scroll.y }),
+      viewport_size: () => ({ width: 700, height: w.scroll.view }),
+      content_size: () => ({ width: 700, height: w.scroll.content }),
+      scroll_to_item: (i) => w.scroll.calls.push(i),
+    }),
     shared: (k) => w.shared.get(k),
     setShared: (k, v) => w.shared.set(k, v),
     setAgentOrder: (order) => (w.order = order),
     openOverlay: (spec) => w.overlays.push(spec),
-    closeOverlay: () => null,
-    props: () => ({}),
+    closeOverlay: (id) => w.closed.push(id),
+    props: () => w.props,
     window: () => ({ platform: "macos", visible: w.visible }),
     layout: () => ({ id: "sidebar", size: { px: w.width } }),
     home: () => "/Users/demo",
@@ -121,7 +134,12 @@ async function start({ running = RUNNING, storage = new Map(), width = 268, visi
         await w.psGate;
         return ok(w.running.join("\n"));
       }
+      if (args.includes("lsof")) return ok(w.stdout);
       if (file === "lsof") return ok(LISTENING);
+      if (file === "tail") {
+        await w.tailGate;
+        return w.output === null ? { code: 1, stdout: "", stderr: "tail: no such file" } : ok(w.output);
+      }
       if (file === "/bin/kill") {
         const pgid = args.at(-1).slice(1);
         if (w.killCode === 0) w.running = w.running.filter((l) => l.split(" ")[2] !== pgid);
@@ -154,6 +172,29 @@ async function start({ running = RUNNING, storage = new Map(), width = 268, visi
   };
   w.expire = () => {
     for (const t of w.after.splice(0)) t.f(cx);
+  };
+  // The copy the last openOverlay makes: the view again, given the props and
+  // its overlay's id.
+  w.modal = async () => {
+    const given = { ...w.overlays.at(-1).props, overlay: "ov-1" };
+    w.props = given;
+    const copy = new Agents();
+    copy.init(given, cx);
+    await flush();
+    const tree = () => copy.render(cx);
+    const get = (id) => find(tree(), id);
+    return {
+      find: get,
+      text: (id) => textOf(get(id)),
+      click: async (id) => {
+        const target = get(id);
+        assert.ok(target, `${id} is drawn`);
+        target.handlers.click({}, cx);
+        await flush();
+      },
+      key: (key) => get("process-output").handlers.key_down({ key }, cx),
+      lines: () => get("out-body").kids.map(textOf),
+    };
   };
   return w;
 }
@@ -355,4 +396,254 @@ test("S5: they start closed, and what was left open is open again after a restar
   assert.equal(second.find("procbox-t3"), null);
   await second.click("procs-t1");
   assert.equal((await start({ storage })).find("procbox-t1"), null);
+});
+
+// ── S7: a click on a process opens what it is printing ──────────────────────
+
+const OPEN = () => new Map([["procs.open", "[\"t1\"]"]]);
+const NOTES = "projects.notes.v1";
+
+// The list with t1 open, and the modal of its `npm run dev`.
+async function openOutput(over = {}, set = () => {}) {
+  const w = await start({ storage: OPEN(), ...over });
+  w.shared.set(NOTES, { "AX-1": "filtros del catálogo" });
+  set(w);
+  await w.click("proc-10");
+  return { w, m: await w.modal() };
+}
+
+test("S7: a click on a process opens a dialog of this mod with it; Matar doesn't", async () => {
+  const w = await start({ storage: OPEN() });
+  await w.click("kill-10");
+  assert.deepEqual(w.overlays, [], "Matar only asks");
+  await w.click("proc-10");
+  assert.equal(w.stopped, 2, "neither click reaches further");
+  assert.equal(w.overlays.length, 1);
+  const [spec] = w.overlays;
+  assert.deepEqual([spec.mod, spec.kind, spec.width, spec.height, spec.modal], ["projects-agents", "dialog", 760, 520, undefined], "a click beside it closes it");
+  const { agent, p } = spec.props.output;
+  assert.deepEqual([agent, p.pid, p.name, p.ports], ["AX-1", 10, "npm run dev", [8001]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(spec.props)), spec.props, "plain data");
+});
+
+test("S7: the dialog is never larger than the window", async () => {
+  globalThis.window = { viewport_size: () => ({ width: 700, height: 500 }) };
+  try {
+    const w = await start({ storage: OPEN() });
+    await w.click("proc-10");
+    assert.deepEqual([w.overlays[0].width, w.overlays[0].height], [652, 452]);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("pinned: the sort menu's copy draws its two sorts and reads nothing", async () => {
+  const w = await start();
+  await w.click("ag-sort");
+  const reads = w.reads();
+  const menu = await w.modal();
+  assert.ok(menu.find("sort-priority"));
+  assert.ok(menu.find("sort-grouped"));
+  assert.equal(w.reads(), reads);
+});
+
+test("S7: it says the agent, its note, the command, its time and port, and what it prints", async () => {
+  const { w, m } = await openOutput();
+  assert.deepEqual(w.errors, []);
+  assert.match(m.text("out-head"), /AX-1 .*filtros del catálogo/);
+  assert.equal(m.text("out-command"), "npm run dev");
+  assert.equal(m.text("out-meta"), "12m · :8001");
+  assert.equal(m.text("out-kill"), "Matar");
+  assert.deepEqual(m.lines(), ["línea 1", "línea 2", ""], "and the room under the last one");
+  assert.deepEqual(w.execs.filter((c) => c[0] === "tail"), [["tail", "-c", "65536", "/tmp/tasks/a.output"]]);
+});
+
+test("S7: a blank line keeps its height", async () => {
+  const { m } = await openOutput({}, (w) => (w.output = "a\n\nb\n"));
+  assert.deepEqual(m.lines(), ["a", " ", "b", ""]);
+});
+
+test("S7: the output is read every second, never two at once, and not while the window is hidden", async () => {
+  const { w, m } = await openOutput();
+  const before = w.tails();
+  w.output = "línea 1\nlínea 2\nlínea 3\n";
+  const seen = w.notifies;
+  await w.tick(1000);
+  assert.equal(w.tails(), before + 1);
+  assert.equal(w.notifies, seen + 1);
+  assert.equal(m.lines()[2], "línea 3");
+  await w.tick(1000);
+  assert.equal(w.notifies, seen + 1, "nothing new, nothing redrawn");
+  w.visible = false;
+  await w.tick(1000);
+  assert.equal(w.tails(), before + 2);
+  w.visible = true;
+  let open;
+  w.tailGate = new Promise((r) => (open = r));
+  await w.tick(1000);
+  await w.tick(1000);
+  assert.equal(w.tails(), before + 3, "the first hasn't answered");
+  open();
+  await flush();
+  await w.tick(1000);
+  assert.equal(w.tails(), before + 4);
+  assert.equal(w.execs.filter((c) => c.includes("ftn")).length, 1, "the output is looked up once");
+});
+
+test("S7: the view follows the end, unless the person scrolled up", async () => {
+  const { w } = await openOutput();
+  assert.deepEqual(w.scroll.calls, [2], "to the room under the last line");
+  w.output = "a\nb\nc\n";
+  w.scroll.content = 900;
+  await w.tick(1000);
+  assert.deepEqual(w.scroll.calls, [2], "scrolled up: left where it is");
+  w.output = "a\nb\nc\nd\n";
+  w.scroll.y = 600;
+  await w.tick(1000);
+  assert.deepEqual(w.scroll.calls, [2, 4]);
+});
+
+// An open modal at the end of 900 px of output, 300 of them shown.
+async function following(output) {
+  const open = await openOutput({}, (w) => (w.output = output));
+  Object.assign(open.w.scroll, { content: 900, y: 600 });
+  await open.w.tick(1000);
+  open.w.scroll.calls.length = 0;
+  return open;
+}
+const endShell = (w) => (w.running = w.running.filter((l) => !l.startsWith("10 ")));
+
+test("S7: a zoom or a shorter window under the view doesn't stop it following", async () => {
+  const { w } = await following("a\nb\n");
+  // A zoom: the offset, kept in the screen's px, is now short of the end.
+  w.settings = { zoom: 1.1 };
+  Object.assign(w.scroll, { y: 545, view: 299.6, content: 940 });
+  w.output = "a\nb\nc\n";
+  await w.tick(1000);
+  assert.deepEqual(w.scroll.calls, [3]);
+  // A shorter window, with nothing new printed.
+  w.scroll.view = 250;
+  await w.tick(1000);
+  assert.deepEqual(w.scroll.calls, [3, 3]);
+});
+
+test("S7: scrolled up, the text stays still as lines drop off its front; back at the end the newest show", async () => {
+  const { w, m } = await following("a\nb\nc\n");
+  w.scroll.y = 100;
+  w.output = "b\nc\nd\n";
+  await w.tick(1000);
+  w.output = "c\nd\ne\n";
+  await w.tick(1000);
+  assert.deepEqual(m.lines(), ["a", "b", "c", ""]);
+  // Its time still moves on.
+  w.running = w.running.map((l) => (l.startsWith("10 ") ? l.replace("12:05", "13:05") : l));
+  await w.tick(1000);
+  assert.equal(m.text("out-meta"), "13m · :8001");
+  assert.deepEqual(m.lines(), ["a", "b", "c", ""]);
+  assert.deepEqual(w.scroll.calls, []);
+  w.scroll.y = 600;
+  await w.tick(1000);
+  assert.deepEqual(m.lines(), ["c", "d", "e", ""]);
+  assert.deepEqual(w.scroll.calls, [3]);
+});
+
+test("S7: one that ends while scrolled up keeps the text still until the person goes back to the end", async () => {
+  const { w, m } = await following("a\nb\nc\n");
+  w.scroll.y = 100;
+  endShell(w);
+  w.output = "b\nc\nadiós\n";
+  await w.tick(1000);
+  assert.match(m.text("out-head"), /Terminó/);
+  assert.deepEqual(m.lines(), ["a", "b", "c", ""]);
+  const [execs, notifies] = [w.execs.length, w.notifies];
+  await w.tick(1000);
+  assert.equal(w.notifies, notifies, "still, and nothing to redraw");
+  w.scroll.y = 600;
+  await w.tick(1000);
+  assert.deepEqual(m.lines(), ["b", "c", "adiós", ""]);
+  assert.equal(w.execs.length, execs, "no more reads");
+});
+
+test("S7: once its Claude has gone it keeps running and keeps Matar", async () => {
+  const { w, m } = await openOutput();
+  w.running = w.running.map((l) => (l.startsWith("10 100 ") ? l.replace("10 100 ", "10 1 ") : l));
+  await w.tick(1000);
+  assert.equal(m.text("out-kill"), "Matar");
+  assert.doesNotMatch(m.text("out-head"), /Terminó/);
+  await m.click("out-kill");
+  await m.click("out-kill");
+  assert.deepEqual(w.errors, []);
+  assert.deepEqual(w.kills(), [["-TERM", "--", "-10"]]);
+});
+
+test("S7: when the process ends while the modal is open it says Terminó, keeps the output and stops reading", async () => {
+  const { w, m } = await openOutput();
+  w.running = w.running.filter((l) => !l.startsWith("10 "));
+  w.output = "línea 1\nlínea 2\nadiós\n";
+  const before = w.tails();
+  await w.tick(1000);
+  assert.equal(m.find("out-kill"), null);
+  assert.match(m.text("out-head"), /Terminó/);
+  assert.deepEqual(m.lines(), ["línea 1", "línea 2", "adiós", ""]);
+  assert.equal(w.tails(), before + 1, "one last read");
+  const execs = w.execs.length;
+  await w.tick(1000);
+  await w.tick(1000);
+  assert.equal(w.execs.length, execs, "and nothing more");
+});
+
+test("S7: Matar in the modal asks and kills as the row's does, in a task closing it doesn't cut", async () => {
+  const { w, m } = await openOutput();
+  await m.click("out-kill");
+  assert.equal(m.text("out-kill"), "¿Seguro? Matar");
+  assert.deepEqual(w.kills(), []);
+  assert.ok(w.after.some((t) => t.ms === 4000));
+  w.expire();
+  assert.equal(m.text("out-kill"), "Matar");
+  await m.click("out-kill");
+  w.tasks.length = 0;
+  await m.click("out-kill");
+  assert.deepEqual(w.errors, []);
+  assert.deepEqual(w.kills(), [["-TERM", "--", "-10"]]);
+  assert.deepEqual(w.slept, [3000]);
+  assert.ok(w.tasks.some((o) => o && o.owner === null), "the kill's task has no owner");
+  assert.match(m.text("out-head"), /Terminó/);
+  assert.deepEqual(m.lines(), ["línea 1", "línea 2", ""]);
+});
+
+test("S7: a Matar that fails says No se pudo in the modal", async () => {
+  const { m } = await openOutput({ killCode: 1 });
+  await m.click("out-kill");
+  await m.click("out-kill");
+  assert.equal(m.text("out-meta"), "12m · :8001 · No se pudo");
+  assert.equal(m.text("out-kill"), "Matar");
+});
+
+test("S7: nothing printed yet, and an output that can't be read, are said", async () => {
+  const quiet = await openOutput({}, (w) => (w.output = ""));
+  assert.equal(quiet.m.text("out-body"), "Todavía no ha impreso nada");
+  const pipe = await openOutput({}, (w) => (w.stdout = "p10\nf1\ntPIPE\nn->0x1\n"));
+  assert.equal(pipe.m.text("out-body"), "La salida de este proceso no se puede leer");
+  assert.equal(pipe.w.tails(), 0);
+  const gone = await openOutput({}, (w) => (w.output = null));
+  assert.equal(gone.m.text("out-body"), "La salida de este proceso no se puede leer");
+});
+
+test("S7: Esc and its X close it", async () => {
+  const { w, m } = await openOutput();
+  m.key("a");
+  assert.deepEqual(w.closed, []);
+  m.key("escape");
+  await m.click("out-close");
+  assert.deepEqual(w.closed, ["ov-1", "ov-1"]);
+});
+
+test("S7: in a check the modal's copy runs nothing", async () => {
+  const w = await start({ storage: OPEN() });
+  await w.click("proc-10");
+  w.check = true;
+  const execs = w.execs.length;
+  const m = await w.modal();
+  assert.equal(w.execs.length, execs);
+  assert.equal(m.text("out-command"), "npm run dev");
 });

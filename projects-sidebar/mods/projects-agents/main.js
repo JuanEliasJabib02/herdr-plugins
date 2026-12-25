@@ -14,7 +14,9 @@
 // agent's background processes (processes-model.js): a pill with how many,
 // which opens them under its row with a Matar button each, and in the header
 // the total, which leaves only the agents with some, and a button that closes
-// or opens them all. Herdr never updates this copy.
+// or opens them all. A click on a process opens what it is printing
+// (process-output.js), in an overlay copy of this view. Herdr never updates
+// this copy.
 
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 // A viewed done agent keeps done's place until left.
@@ -25,7 +27,8 @@ import { agents, terminals, panes, focused, spaces, run, theme, shared, setShare
 import { ASLEEP_KEY, clean, sleepingRows } from "./sleeping-model.js";
 import { byState, projectItems, moreOf, folderRank, drawnAgents } from "./order-model.js";
 import { REGISTRY_KEY, CACHE_KEY, NOTES_KEY, workspacesBySpace, workspaceMenuSpec, parseNotes, noteOf } from "./workspace-model.js";
-import { OPEN_KEY, CONFIRM_MS, claudePids, scanProcesses, killProcess, drawnKey, keyOf, armed, tip, parseOpen, toggleOpen, openAll, toggleAll, onlyBusy } from "./processes-model.js";
+import { OPEN_KEY, claudePids, scanProcesses, drawnKey, duration, age, tip, killState, parseOpen, toggleOpen, openAll, toggleAll, onlyBusy } from "./processes-model.js";
+import ProcessOutput, { openProcessOutput, metaLine, killButton } from "./process-output.js";
 
 // The same marks as mods/projects/tree.js: Claude's own working glyphs, run
 // natively by frames() (spin() stutters), in the fill of Herdr's claude.svg.
@@ -99,16 +102,6 @@ const PROC_UNDER = 9;
 // How often the processes are read.
 const PROCS_MS = 5000;
 
-function duration(ms) {
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return "<1m";
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
-}
-
-// How long a process has run, as the list says it.
-const age = (p) => duration(p.seconds * 1000);
 const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // The pill with a number of processes: an agent's, a folded folder's sum, the
@@ -145,6 +138,12 @@ function hang(t, el, under) {
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
+    // The modal of a process's output: that copy does nothing of the list's.
+    if (props()?.output) {
+      this.output = new ProcessOutput();
+      this.output.init(props(), cx);
+      return;
+    }
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
@@ -157,9 +156,7 @@ export default class Agents extends View {
     this.procs = new Map();
     this.open = parseOpen(localStorage.getItem(OPEN_KEY));
     this.only = false;
-    this.asked = null;
-    this.killing = new Set();
-    this.failed = new Set();
+    this.kills = killState();
     this.reading = false;
     this.again = false;
     cx.timer.every(PROCS_MS, (cx) => this.readProcesses(cx));
@@ -196,34 +193,6 @@ export default class Agents extends View {
   setOpen(open, cx) {
     this.open = open;
     localStorage.setItem(OPEN_KEY, JSON.stringify(open));
-    cx.notify();
-  }
-
-  // The first click asks ("¿Seguro?"), a second one in time kills.
-  clickKill(p, cx) {
-    const key = keyOf(p);
-    if (this.killing.has(key)) return;
-    if (!armed(this.asked, p, Date.now())) {
-      const asked = { key, at: Date.now() };
-      this.asked = asked;
-      this.failed.delete(key);
-      cx.timer.after(CONFIRM_MS, (cx) => {
-        if (this.asked !== asked) return;
-        this.asked = null;
-        cx.notify();
-      });
-      cx.notify();
-      return;
-    }
-    this.asked = null;
-    this.killing.add(key);
-    cx.spawn(async (cx) => {
-      const outcome = await killProcess(p, { exec, wait: (ms) => cx.sleep(ms) });
-      this.killing.delete(key);
-      if (outcome === "failed") this.failed.add(key);
-      cx.notify();
-      this.readProcesses(cx, true);
-    });
     cx.notify();
   }
 
@@ -369,6 +338,7 @@ export default class Agents extends View {
   }
 
   render(cx) {
+    if (this.output) return this.output.render();
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
@@ -426,42 +396,27 @@ export default class Agents extends View {
     };
 
     // One process: its command (the whole of it in the tooltip), how long it
-    // has run and its ports, and Matar.
+    // has run and its ports, and Matar. A click elsewhere on it opens what it
+    // is printing.
     const mono = settings().font_family ?? "JetBrains Mono";
-    const procRow = (p) => {
-      const key = keyOf(p);
-      const asking = armed(this.asked, p, now);
-      const meta = [age(p), p.ports.map((port) => `:${port}`).join(" ")].filter(Boolean).join(" \u00b7 ");
-      return h_flex()
-        .id(`proc-${p.pid}`)
-        .pl(10)
-        .pr(4)
-        .py(4)
-        .gap(8)
-        .items_center()
-        .child(v_flex().id(`cmd-${p.pid}`).flex_1().min_w(0).tooltip(tip(p.name))
-          .child(div().truncate().font_family(mono).text_size(12).text_color(t.foreground).child(p.name))
-          .child(h_flex().gap(4).text_size(11).text_color(t.dim).child(meta)
-            .when(this.failed.has(key), (el) => el.child(div().text_color(t.ansi9).child("\u00b7 No se pudo")))))
-        .child(div()
-          .id(`kill-${p.pid}`)
-          .h(24)
-          .px(8)
-          .flex()
-          .flex_none()
-          .items_center()
-          .rounded(6)
-          .text_size(11)
-          .font_medium()
-          .cursor_pointer()
-          .when(asking, (el) => el.bg(t.ansi9).text_color(t.canvas))
-          .when(!asking, (el) => el.text_color(t.muted).hover((s) => s.bg(t.ansi9 + "26").text_color(t.ansi9)))
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.clickKill(p, cx);
-          })
-          .child(this.killing.has(key) ? "Matando\u2026" : asking ? "\u00bfSeguro? Matar" : "Matar"));
-    };
+    const procRow = (a, p) => h_flex()
+      .id(`proc-${p.pid}`)
+      .pl(10)
+      .pr(4)
+      .py(4)
+      .gap(8)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        openProcessOutput({ agent: a.space_name || label(a), note: noteOfSpace(a.space), p });
+      })
+      .child(v_flex().id(`cmd-${p.pid}`).flex_1().min_w(0).tooltip(tip(p.name))
+        .child(div().truncate().font_family(mono).text_size(12).text_color(t.foreground).child(p.name))
+        .child(metaLine(t, this.kills, p)))
+      .child(killButton(t, `kill-${p.pid}`, this.kills, p, (cx) => this.readProcesses(cx, true)));
     // An open agent's processes, a box between its row and its sub-agents.
     // Under a project row the project's line passes by it unless the agent
     // closes that line.
@@ -473,7 +428,7 @@ export default class Agents extends View {
       .flex_none()
       .items_stretch()
       .when(Boolean(under), (el) => el.child(treeCell(t, under.last ? "" : "\u2502", true)).child(div().w(PROC_UNDER).flex_none()))
-      .child(v_flex().flex_1().min_w(0).py(2).rounded(8).border(1).border_color(t.border).bg(t.canvas).children(procsOf(a).map(procRow)));
+      .child(v_flex().flex_1().min_w(0).py(2).rounded(8).border(1).border_color(t.border).bg(t.canvas).children(procsOf(a).map((p) => procRow(a, p))));
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {

@@ -1,9 +1,10 @@
 // Each agent's background processes in the Agents list: which of ps's
 // processes are the commands an agent's Claude runs, their names and ports,
-// Matar, the header's filter and which agents were left open. Pure: ps, lsof
-// and kill are reached only through an injected `exec(file, args) → { code,
-// stdout, stderr }` (the shape of Herdr's exec), so this plugin's suite
-// tests it without Herdr and without a process.
+// what each is printing (the modal a click opens), Matar, the header's filter
+// and which agents were left open. Pure: ps, lsof, tail and kill are reached
+// only through an injected `exec(file, args) → { code, stdout, stderr }` (the
+// shape of Herdr's exec), so this plugin's suite tests it without Herdr and
+// without a process.
 
 // The whole machine's processes, one line each. Herdr's exec takes no env, so
 // the locale rides in the argv: without a UTF-8 one, ps writes "é" as M-CM-).
@@ -158,6 +159,19 @@ export function commandName(line) {
 // What the row's tooltip says: the whole command, up to 400 characters.
 export const tip = (name) => (name.length > 400 ? `${name.slice(0, 399)}…` : name);
 
+// How long, as the list says it: "<1m", "12m", "3h", "2d".
+export function duration(ms) {
+  const m = Math.floor(ms / 60000);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// How long a process has run, and the line under its command: that and its ports.
+export const age = (p) => duration(p.seconds * 1000);
+export const metaOf = (p) => [age(p), p.ports.map((port) => `:${port}`).join(" ")].filter(Boolean).join(" \u00b7 ");
+
 // ── An agent's processes ────────────────────────────────────────────────────
 
 // A command under this age isn't shown: the agent's quick ones would flicker.
@@ -182,8 +196,8 @@ export function processesOf(table, owners) {
   return out;
 }
 
-// pid → the ports the tree under it (of the same table) listens on, ascending.
-function treePorts(table, listeners) {
+// pid → it and every process under it, by the parents of one table.
+function treeOf(table) {
   const children = new Map();
   for (const r of table) {
     if (!children.has(r.ppid)) children.set(r.ppid, []);
@@ -193,6 +207,15 @@ function treePorts(table, listeners) {
     // A Set's iteration reaches what is added while it runs, each pid once.
     const tree = new Set([root]);
     for (const pid of tree) for (const child of children.get(pid) ?? []) tree.add(child);
+    return tree;
+  };
+}
+
+// pid → the ports the tree under it listens on, ascending.
+function treePorts(table, listeners) {
+  const under = treeOf(table);
+  return (root) => {
+    const tree = under(root);
     return [...new Set(listeners.filter((l) => tree.has(l.pid)).map((l) => l.port))].sort((a, b) => a - b);
   };
 }
@@ -229,6 +252,140 @@ export async function scanProcesses({ owners, exec, last = new Map() }) {
 export const drawnKey = (processes, age) =>
   JSON.stringify([...processes].sort(([a], [b]) => a.localeCompare(b)).map(([address, list]) => [address, list.map((p) => [p.pid, p.name, age(p), p.ports])]));
 
+// ── What a process prints ───────────────────────────────────────────────────
+
+// The command's shell writes its stdout and stderr to a file of Claude Code's
+// own. Only lsof says which: never the command's text. In UTF-8, or it writes
+// a path's "é" as \xc3\xa9.
+export const outputArgv = (pid) => ["/usr/bin/env", "LC_ALL=en_US.UTF-8", "lsof", "-a", "-p", String(pid), "-d", "1", "-F", "ftn"];
+
+// `lsof -F ftn` output → the path of fd 1 when it is a regular file, else null.
+export function parseOutputFile(text) {
+  let fd = null;
+  let type = null;
+  for (const line of String(text ?? "").split("\n")) {
+    const value = line.slice(1);
+    if (line[0] === "f") {
+      fd = value;
+      type = null;
+    } else if (line[0] === "t") type = value;
+    else if (line[0] === "n" && fd === "1" && type === "REG") return value;
+  }
+  return null;
+}
+
+// That path, null when there is none to read, undefined when lsof can't be
+// asked. It exits 1 when it finds nothing.
+async function outputPath(pid, exec) {
+  const [file, ...args] = outputArgv(pid);
+  let r;
+  try {
+    r = await exec(file, args);
+  } catch {
+    return undefined;
+  }
+  return r?.code === 0 || r?.code === 1 ? parseOutputFile(r.stdout) : undefined;
+}
+
+// How much of the end of the file is read, and how many of its lines are shown.
+export const TAIL_BYTES = 65536;
+export const OUTPUT_LINES = 1000;
+
+// Terminal escape sequences: CSI; OSC and the other strings, up to their
+// terminator (never past their line); and the rest, ESC with its final byte.
+const ESCAPES = /\x1b(?:\[[0-?]*[ -\/]*[@-~]?|[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[ -\/]*[0-~])?/g;
+// Every control character but tab, newline and carriage return.
+const CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+
+const bytes = (text) => {
+  let n = 0;
+  for (const c of text) {
+    const code = c.codePointAt(0);
+    n += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return n;
+};
+
+// Tabs as the spaces to the next column of 8.
+const untab = (line) => line.split("\t").reduce((out, part) => `${out}${" ".repeat(8 - (out.length % 8))}${part}`);
+
+// What tail read → the lines to show. A read that filled TAIL_BYTES was cut:
+// the partial line it starts with goes, unless it is all there is.
+export function cleanOutput(text) {
+  let all = String(text ?? "");
+  if (bytes(all) >= TAIL_BYTES) {
+    const end = all.indexOf("\n");
+    if (end >= 0 && end < all.length - 1) all = all.slice(end + 1);
+  }
+  const lines = all
+    .replace(ESCAPES, "")
+    .replace(CONTROLS, "")
+    .split("\n")
+    // A line rewritten with \r shows its last text.
+    .map((line) => untab(line.split("\r").filter(Boolean).at(-1) ?? ""));
+  while (lines.length && !lines.at(-1)) lines.pop();
+  return lines.slice(-OUTPUT_LINES);
+}
+
+// The end of the file as lines, or null when it can't be read.
+async function readOutput(path, exec) {
+  let r;
+  try {
+    r = await exec("tail", ["-c", String(TAIL_BYTES), path]);
+  } catch {
+    return null;
+  }
+  return r?.code === 0 ? cleanOutput(r.stdout) : null;
+}
+
+// What the open modal knows of a process: `path` is undefined until lsof
+// answers and null when there is no file to read; `lines` null until read.
+export const newOutput = (p) => ({ p, path: undefined, lines: null, ended: false, unreadable: false });
+
+// The shell drawn, still running in `table`: its pid, leading its group, its
+// command line. Its parent isn't part of that: it is 1 once its Claude is gone.
+const running = (table, p) => table.find((r) => r.pid === p.pid && r.pgid === p.pid && r.command === p.command);
+
+// One read of the modal: whether `seen.p` is still running, with its time and,
+// when asked, its ports, where its output is (looked up once, and only while it
+// is running) and the end of it, read after ps so an ended process's last read
+// has all it printed. A ps that can't be read leaves `seen` as it was.
+export async function followOutput(seen, { exec, ports }) {
+  const table = await psTable(exec);
+  if (!table) return seen;
+  const now = running(table, seen.p);
+  const listeners = now && ports ? await listening(exec) : null;
+  const p = now ? { ...seen.p, seconds: now.seconds, ports: listeners ? treePorts(table, listeners)(now.pid) : seen.p.ports } : seen.p;
+  let { path, lines } = seen;
+  if (path === undefined) path = now ? await outputPath(p.pid, exec) : null;
+  if (path) lines = (await readOutput(path, exec)) ?? lines;
+  return { p, path, lines, ended: !now, unreadable: path === null || (Boolean(path) && lines === null) };
+}
+
+// Whether a scroll area (a ScrollHandle) shows the end of its content, as of
+// its last layout.
+export const atEnd = (scroll) => scroll.offset().y + scroll.viewport_size().height >= scroll.content_size().height - 1;
+
+// Whether the view still follows the end, after `was` ({ on, layout } of the
+// last read). The person stops it by scrolling up: off the end with the zoom
+// and the height as they were. Off the end with either changed, the window
+// moved under the view (a zoom keeps the offset in the screen's px), and it
+// keeps what it had.
+export function following(was, scroll, zoom) {
+  const layout = `${zoom} ${scroll.viewport_size().height}`;
+  return { layout, on: atEnd(scroll) || (layout !== was.layout && was.on) };
+}
+
+// The modal's size at zoom 1: about 760 x 520, never larger than the window
+// (`viewport`, in zoomed px; null when unknown) less the margin around a dialog.
+const MODAL = { width: 760, height: 520 };
+const AROUND = 48;
+
+export function modalSize(viewport, zoom) {
+  const fit = (side) => (viewport?.[side] > 0 ? Math.min(MODAL[side], Math.floor(viewport[side] / zoom) - AROUND) : MODAL[side]);
+  return { width: fit("width"), height: fit("height") };
+}
+
 // ── Matar ───────────────────────────────────────────────────────────────────
 
 // The second click must come within this.
@@ -239,39 +396,98 @@ export const KILL_MS = 3000;
 // Whether `asked` ({ key, at }, the first click) was on `p` a moment ago.
 export const armed = (asked, p, now) => asked?.key === keyOf(p) && now - asked.at < CONFIRM_MS;
 
-// TERM to the process's group, then KILL when any of it is still there KILL_MS
-// later, its shell or a child that ignored TERM. It is signalled only while it
-// is what was drawn (pid, parent, group and command line), and again only
-// while a process seen in the group then is still in it: a pid can change
-// hands.
+// What ps says of a process that has ended and nobody has waited for yet: it
+// takes no signal.
+const ZOMBIE = "<defunct>";
+
+// TERM to the process's group and to every group led by a descendant of its
+// shell (a `timeout`, a detached child), then KILL to each still there KILL_MS
+// later. They are signalled only while the shell is what was drawn (pid,
+// group, command line, and its parent the drawn one or 1). A group is still
+// there while a process first seen in it is (so its number is nobody else's),
+// and then all of it counts, whatever it is called now or was forked since.
 // → "killed", "changed" (no longer that process: nothing signalled) or
 // "failed".
 export async function killProcess(p, { exec, wait }) {
   if (!(Number.isInteger(p.pid) && p.pid > 1)) return "failed";
-  const same = (a, b) => a.pid === b.pid && a.pgid === b.pgid && a.command === b.command;
-  const signal = async (name) => {
+  const before = await psTable(exec);
+  if (!before) return "failed";
+  const shell = running(before, p);
+  if (!shell || (shell.ppid !== p.ppid && shell.ppid !== 1)) return "changed";
+  // The shell's group first. Claude's own is led by none of these.
+  const groups = [...treeOf(before)(p.pid)]
+    .filter((pid) => pid > 1 && before.some((r) => r.pid === pid && r.pgid === pid))
+    .map((pgid) => ({ pgid, members: new Set(before.filter((r) => r.pgid === pgid).map((r) => r.pid)) }));
+  const signal = async (name, { pgid }) => {
     try {
-      return (await exec("/bin/kill", [`-${name}`, "--", `-${p.pid}`])).code === 0;
+      return (await exec("/bin/kill", [`-${name}`, "--", `-${pgid}`])).code === 0;
     } catch {
       return false;
     }
   };
-  const before = await psTable(exec);
-  if (!before) return "failed";
-  if (!before.some((r) => same(r, { ...p, pgid: p.pid }) && r.ppid === p.ppid)) return "changed";
-  const group = before.filter((r) => r.pgid === p.pid);
-  // Whether any of the group is left, or null when ps can't be read.
+  // The groups still there, or null when ps can't be read.
   const left = async () => {
     const table = await psTable(exec);
-    return table && table.some((r) => group.some((g) => same(r, g)));
+    return table && groups.filter(({ pgid, members }) => {
+      const now = table.filter((r) => r.pgid === pgid);
+      return now.some((r) => members.has(r.pid)) && now.some((r) => r.command !== ZOMBIE);
+    });
   };
   // A kill that fails on a group that has just ended did its job.
-  const ended = async () => ((await left()) === false ? "killed" : "failed");
-  if (!(await signal("TERM"))) return ended();
+  const ended = async () => ((await left())?.length === 0 ? "killed" : "failed");
+  let sent = false;
+  for (const group of groups) sent = (await signal("TERM", group)) || sent;
+  if (!sent) return ended();
   await wait(KILL_MS);
   const still = await left();
-  if (still === null) return "failed";
-  return !still || (await signal("KILL")) ? "killed" : ended();
+  if (!still) return "failed";
+  let refused = false;
+  for (const group of still) refused = !(await signal("KILL", group)) || refused;
+  return refused ? ended() : "killed";
+}
+
+// Matar on screen, for the row and the modal: the first click asks, the asked
+// one, and the kills running and failed.
+export const killState = () => ({ asked: null, killing: new Set(), failed: new Set() });
+
+export const killLabel = (kills, p, now) => (kills.killing.has(keyOf(p)) ? "Matando\u2026" : armed(kills.asked, p, now) ? "\u00bfSeguro? Matar" : "Matar");
+
+// The first click asks, a second one in time kills; `done` runs once the kill
+// has. The kill is a task no view owns: closing the modal would otherwise cut
+// it off between TERM and KILL.
+export function clickKill(kills, p, { exec, cx, done = () => {} }) {
+  const key = keyOf(p);
+  if (kills.killing.has(key)) return;
+  if (!armed(kills.asked, p, Date.now())) {
+    const asked = { key, at: Date.now() };
+    kills.asked = asked;
+    kills.failed.delete(key);
+    cx.timer.after(CONFIRM_MS, (cx) => {
+      if (kills.asked !== asked) return;
+      kills.asked = null;
+      cx.notify();
+    });
+    cx.notify();
+    return;
+  }
+  kills.asked = null;
+  kills.killing.add(key);
+  let settle;
+  const settled = new Promise((resolve) => {
+    settle = resolve;
+  });
+  cx.spawn(async (bg) => {
+    settle(await killProcess(p, { exec, wait: (ms) => bg.sleep(ms) }).catch(() => "failed"));
+  }, { owner: null });
+  // Redraws once the outcome is in; goes with the view.
+  cx.spawn(async (cx) => {
+    const outcome = await settled;
+    kills.killing.delete(key);
+    if (outcome === "failed") kills.failed.add(key);
+    cx.notify();
+    done(cx);
+  });
+  cx.notify();
 }
 
 // ── The filter, and what is open ────────────────────────────────────────────

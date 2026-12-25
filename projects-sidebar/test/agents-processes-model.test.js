@@ -240,6 +240,8 @@ async function kill(reads, { proc = PROC, ...over } = {}) {
   return { outcome, signals: calls.filter((c) => c[0] === "/bin/kill").map((c) => c.slice(1)), waits };
 }
 const gone = line(999, 1, 999, "05:00", "other");
+const TERM = (pgid) => ["-TERM", "--", `-${pgid}`];
+const KILL = (pgid) => ["-KILL", "--", `-${pgid}`];
 
 test("S2: it is TERMed as a group, and left at that when it is gone 3 s later", async () => {
   assert.equal(KILL_MS, 3000);
@@ -260,12 +262,62 @@ test("S2: its shell ended but a child ignored TERM: the group is KILLed; one tha
 test("S2: a kill is refused when the pid changed hands: nothing is signalled", async () => {
   const others = [
     gone,
-    line(10, 1, 10, "05:00", LINE),
+    line(10, 55, 10, "05:00", LINE),
     line(10, 100, 100, "05:00", LINE),
     line(10, 100, 10, "05:00", shell(quoted("rm -rf build"))),
   ];
   for (const now of others) assert.deepEqual(await kill([now]), { outcome: "changed", signals: [], waits: [] }, now);
-  assert.deepEqual((await kill([alive, others[3]])).signals, [["-TERM", "--", "-10"]], "nor KILLed when it changed after TERM");
+  const moved = line(10, 100, 100, "00:01", "someone else");
+  assert.deepEqual((await kill([alive, moved])).signals, [TERM(10)], "nor KILLed when the pid left the group after TERM");
+});
+
+test("S2: once its Claude has gone its parent is 1: still the process drawn", async () => {
+  assert.deepEqual(await kill([line(10, 1, 10, "05:00", LINE), gone]), { outcome: "killed", signals: [TERM(10)], waits: [3000] });
+});
+
+test("S2: a group counts whatever its processes are called now, and with what was forked since TERM", async () => {
+  const retitled = line(10, 100, 10, "05:03", "retitled");
+  assert.deepEqual((await kill([alive, retitled])).signals, [TERM(10), KILL(10)]);
+  const child = line(11, 10, 10, "05:00", "node");
+  const zombie = line(11, 1, 10, "05:03", "<defunct>");
+  const late = line(12, 1, 10, "00:01", "forked late");
+  assert.deepEqual((await kill([`${alive}\n${child}`, `${zombie}\n${late}`])).signals, [TERM(10), KILL(10)]);
+});
+
+test("S2: a group with nothing but zombies left has ended", async () => {
+  const zombie = line(10, 100, 10, "05:03", "<defunct>");
+  assert.deepEqual(await kill([alive, zombie]), { outcome: "killed", signals: [TERM(10)], waits: [3000] });
+});
+
+// The shell's `timeout` leads a group of its own (20, a child in it), and so
+// does a grandchild of that (30). 31 joined claude's group; 40 is another of
+// claude's commands, 50 nobody's.
+const CLAUDE = line(100, 1, 90, "01:00:00", "claude");
+const TREE = [
+  CLAUDE,
+  alive,
+  line(20, 10, 20, "05:00", "timeout 600 server"),
+  line(21, 20, 20, "05:00", "server"),
+  line(30, 21, 30, "05:00", "detached"),
+  line(31, 10, 90, "05:00", "in claude's group"),
+  line(40, 100, 40, "05:00", "another command"),
+  line(50, 1, 50, "05:00", "a stranger"),
+].join("\n");
+
+test("S2: every group led by one of the shell's descendants is signalled with its own, TERM then KILL, and no other", async () => {
+  assert.deepEqual(await kill([TREE]), { outcome: "killed", signals: [TERM(10), TERM(20), TERM(30), KILL(10), KILL(20), KILL(30)], waits: [3000] });
+});
+
+test("S2: what is left in a descendant's group is left: only it is KILLed, and a KILL it refuses fails", async () => {
+  const left = line(21, 1, 20, "05:03", "server");
+  assert.deepEqual(await kill([TREE, left]), { outcome: "killed", signals: [TERM(10), TERM(20), TERM(30), KILL(20)], waits: [3000] });
+  const refuse = (args) => (args[0] === "-KILL" ? { code: 1 } : { code: 0 });
+  assert.equal((await kill([TREE, left], { kill: refuse })).outcome, "failed");
+});
+
+test("S2: a shell that changed hands takes its descendants' groups out of reach too", async () => {
+  const other = TREE.replace(alive, line(10, 55, 10, "05:00", LINE));
+  assert.deepEqual(await kill([other]), { outcome: "changed", signals: [], waits: [] });
 });
 
 test("S2: a pid that isn't above 1 is never signalled", async () => {
