@@ -692,7 +692,38 @@ across repos.
     (props `{ project, path, only }`), a 1 px popup at the pointer that opens
     the real menu with just those items and closes itself; the space's
     workspace comes from `workspace-model.js`, a copy of `matchSpaces` that
-    the root suite holds to it.
+    the root suite holds to it;
+  - an agent whose Claude has a command running has a pill with the number
+    (the terminal icon) before the time. A click opens, under its row and
+    before its sub-agents, each command on one line (without its leading
+    `cd <dir> &&`; the tooltip has it whole, up to 400 characters), how long
+    it has run and the ports it listens on ("12m · :8001"), and **Matar**.
+    Matar asks first ("¿Seguro? Matar", for 4 s); a second click sends `TERM`
+    to the command's process group, and `KILL` 3 s later if it is still
+    there. A kill that fails says "No se pudo" on the row;
+  - the header's pill is the total, its tooltip "7 procesos en 5 agentes ·
+    ver solo esos". A click leaves only the rows and folders with processes,
+    every one open and the folders unfolded; another click, folding a folder
+    or a section, or nothing left running brings the whole list back. The
+    button beside it closes every agent's processes when any is open, and
+    opens them all, unfolding what hides them, when none is. Neither draws
+    while nothing runs. A folded project folder shows the sum of its agents';
+  - processes start closed; which agents are open is kept across restarts
+    (`localStorage` `procs.open`, the last 200 addresses). The filter isn't.
+    The rail shows none of this, and the order Herdr numbers the agents in
+    (`setAgentOrder`) keeps every agent under the filter;
+  - what counts as an agent's process: a child of its terminal's Claude
+    (`terminals()` → `foreground.pid`) that leads its own process group and
+    reads a Claude Code shell snapshot (`/shell-snapshots/` in its command
+    line), so MCP servers, git or caffeinate don't. A command shows once it
+    is 10 s old. A port is a command's when a process of its tree listens on
+    it. Only this machine's agents have processes (never a Sleeping row, nor
+    a sub-agent without a pane). The reading, the names, the ports, the kill,
+    the filter and what is open are `processes-model.js`'s (pure, tested by
+    this plugin's suite, its copy of spotlight's `lsof` read held to it);
+    `main.js` draws them, reading every 5 s while the window shows and the
+    list isn't the rail. Its two icons are in `icons/` (collapse-all,
+    expand-all).
 
   Herdr never updates this copy, so a newer Herdr's changes to its agents
   list don't reach it. Herdr's Apache 2.0 license is in the folder.
@@ -1322,6 +1353,19 @@ the contract a publisher codes against.
   `ls-remote` when it opens, and Crear PR may `push`. It reads repo
   folders outside its own and writes worktrees under `~/orca/workspaces`.
   Change `WORKTREE_ROOT` in `config.js` to put them elsewhere.
+- **The Agents list runs `ps` and `lsof`, and Matar signals processes:**
+  every 5 s, `/usr/bin/env LC_ALL=en_US.UTF-8 ps -Awwo
+  pid=,ppid=,pgid=,etime=,command=` (it reads every process's command line
+  and keeps only your agents' commands, in memory) and, only while there is
+  one, `lsof -nP -iTCP -sTCP:LISTEN -F pcn`. On Matar's second click it reads
+  `ps` again and runs `/bin/kill -TERM -- -<pid>` (then `-KILL`) only if that
+  pid is still the same process (parent, group and command line).
+- **Matar stops the whole command,** its children included, and can't be
+  undone. A command the agent is still waiting on (not a background one) shows
+  too once it is 10 s old, and Matar stops it.
+- **What the Agents list can't see:** a command that detaches itself
+  (`nohup … &`) stops being Claude's child and isn't listed; the commands of
+  Claude's own subagents show under it, without saying which one ran them.
 - **Install by copying.** Herdr doesn't load a mod folder that is a
   symlink ("no mod folder …"). `scripts/install.sh` copies the files and
   lists them in `<home>/.herdr-plugins/projects-sidebar.txt`.
@@ -1440,9 +1484,16 @@ the contract a publisher codes against.
 **Done when**
 
 - `node --test 'test/*.test.js'` reports `fail 0`, and `herdr-app check`
-  passes on `mods/projects`, and `scripts/check-views.sh
-  projects-sidebar/mods/projects pr merge-menu merge-pr create-pr` on the
-  PR card, Mergear's and Crear PR's views.
+  passes on `mods/projects` and `mods/projects-agents`, and
+  `scripts/check-views.sh projects-sidebar/mods/projects pr merge-menu
+  merge-pr create-pr` on the PR card, Mergear's and Crear PR's views.
+- Ask a Claude in the Agents list to run `python3 -m http.server 8001` in the
+  background: once it is 10 s old its row has a pill with 1, and so does the
+  header. A click on the row's pill shows the command, its time with `:8001`
+  and Matar; Matar, then "¿Seguro? Matar", and the pill goes and
+  `lsof -i :8001` lists nothing. With another one running, a click on the
+  header's pill leaves only that agent, the button beside it closes and opens
+  its processes, and what was left open is still open after Herdr restarts.
 - After `scripts/install.sh` and `layout.switch {name: "projects"}`, the
   sidebar shows "Projects" with an empty state. The groups bar shows one
   highlighted code icon whose tooltip reads "Projects · F1".
