@@ -10,18 +10,25 @@
 // right-click on a row opens its workspace's menu; and Priority has no state
 // sections: below Pinned it is one list ordered by state, the sleeping Claudes
 // last, where a project's 2 or more rows hang under a project folder that
-// folds, each with its task's note beside its name (order-model.js). Herdr
-// never updates this copy.
+// folds, each with its task's note beside its name (order-model.js). And each
+// agent's background processes (processes-model.js): a pill with how many,
+// which opens them under its row with a Matar button each, and in the header
+// the total, which leaves only the agents with some, and a button that closes
+// or opens them all. A click on a process opens what it is printing
+// (process-output.js), in an overlay copy of this view. Herdr never updates
+// this copy.
 
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 // A viewed done agent keeps done's place until left.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, home, exec, checking, settings } from "herdr";
 import { ASLEEP_KEY, clean, sleepingRows } from "./sleeping-model.js";
 import { byState, projectItems, moreOf, folderRank, drawnAgents } from "./order-model.js";
 import { REGISTRY_KEY, CACHE_KEY, NOTES_KEY, workspacesBySpace, workspaceMenuSpec, parseNotes, noteOf } from "./workspace-model.js";
+import { OPEN_KEY, claudePids, scanProcesses, drawnKey, duration, age, tip, killState, parseOpen, toggleOpen, openAll, toggleAll, onlyBusy } from "./processes-model.js";
+import ProcessOutput, { openProcessOutput, metaLine, killButton } from "./process-output.js";
 
 // The same marks as mods/projects/tree.js: Claude's own working glyphs, run
 // natively by frames() (spin() stutters), in the fill of Herdr's claude.svg.
@@ -88,13 +95,21 @@ const RANK_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 // under an agent alone: 31 right of the agent's icon (39 - 8), now at 8 + 30.
 const UNDER_PAD = 16;
 const UNDER_SUBS = 40;
+// An agent's process box starts where its name does; under a project row, past
+// the project line's cell, where its icon does.
+const PROC_PAD = 33;
+const PROC_UNDER = 9;
+// How often the processes are read.
+const PROCS_MS = 5000;
 
-function duration(ms) {
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return "<1m";
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The pill with a number of processes: an agent's, a folded folder's sum, the
+// header's total.
+function procPill(t, id, n) {
+  return h_flex().id(id).h(18).px(5).gap(4).flex_none().items_center().rounded(5).bg(t.border).text_size(11).font_medium().text_color(t.foreground)
+    .child(svg("mods/workspace-chrome/terminal.svg").size(11).flex_none().text_color(t.ansi6))
+    .child(String(n));
 }
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
@@ -105,8 +120,11 @@ function icon(p, size, color) {
 
 // One cell of a row's tree lines: "├" and "└" (a tick), "│" (a line passing by)
 // or "" (blank), as a sub-agent's row and a row under a project row draw them.
-function treeCell(t, l) {
-  return div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
+// `tall`: beside a process box, the line passes by the whole of it.
+function treeCell(t, l, tall = false) {
+  return div().w(9).mr(4).flex_none()
+    .when(!tall, el => el.self_start().mt(-4).h(17))
+    .when(tall, el => el.self_stretch())
     .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
     .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6));
 }
@@ -120,6 +138,12 @@ function hang(t, el, under) {
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
+    // The modal of a process's output: that copy does nothing of the list's.
+    if (props()?.output) {
+      this.output = new ProcessOutput();
+      this.output.init(props(), cx);
+      return;
+    }
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
@@ -127,6 +151,49 @@ export default class Agents extends View {
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
     cx.timer.every(30000, (cx) => cx.notify());
+    // The processes: the last read (address → list), the agents left open,
+    // the header's filter, and Matar's first click, runs and failures.
+    this.procs = new Map();
+    this.open = parseOpen(localStorage.getItem(OPEN_KEY));
+    this.only = false;
+    this.kills = killState();
+    this.reading = false;
+    this.again = false;
+    cx.timer.every(PROCS_MS, (cx) => this.readProcesses(cx));
+    this.readProcesses(cx);
+  }
+
+  // One read at a time, and none while the window is hidden or the list is the
+  // rail, which draws no processes. `after`: something just changed, so a
+  // read in flight is followed by another.
+  readProcesses(cx, after = false) {
+    if (this.reading) {
+      this.again ||= after;
+      return;
+    }
+    if (checking() || window()?.visible === false || narrow()) return;
+    this.reading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const procs = await scanProcesses({ owners: claudePids(agents(), terminals()), exec, last: this.procs });
+        if (!procs) return;
+        const changed = drawnKey(procs, age) !== drawnKey(this.procs, age);
+        this.procs = procs;
+        if (changed) cx.notify();
+      } finally {
+        this.reading = false;
+        if (this.again) {
+          this.again = false;
+          this.readProcesses(cx);
+        }
+      }
+    });
+  }
+
+  setOpen(open, cx) {
+    this.open = open;
+    localStorage.setItem(OPEN_KEY, JSON.stringify(open));
+    cx.notify();
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -271,6 +338,7 @@ export default class Agents extends View {
   }
 
   render(cx) {
+    if (this.output) return this.output.render();
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
@@ -301,6 +369,19 @@ export default class Agents extends View {
       this.folded.has(id) ? this.folded.delete(id) : this.folded.add(id);
       cx.notify();
     };
+    // The processes of a row's agent: a sleeping row has none.
+    const procsOf = (r) => (r.asleep ? [] : this.procs.get(r.address) ?? []);
+    const busy = (r) => procsOf(r).length > 0;
+    const sumOf = (rows) => rows.reduce((n, r) => n + procsOf(r).length, 0);
+    // A group or a project folder: under the header's filter all show unfolded,
+    // and folding one leaves the filter.
+    const folded = (id) => !this.only && this.folded.has(id);
+    const foldOrLeave = (id, cx) => {
+      if (!this.only) return toggleFold(id, cx);
+      this.only = false;
+      this.folded.add(id);
+      cx.notify();
+    };
 
     // `under` ({ last, title }): the row hangs under a project row; `last` closes
     // its tree line, `title` says its worktree has other rows there (it says its
@@ -308,10 +389,46 @@ export default class Agents extends View {
     // `i`: the row's place in the rail's list.
     const withKids = (a, under = null, i = 0) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
-      const r = row(a, i, subs, under);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, under))];
+      const r = [row(a, i, subs, under)];
+      if (!collapsed && busy(a) && this.open.includes(a.address)) r.push(procBox(a, under));
+      if (this.folded.has(a.address)) return r;
+      return [...r, ...subs.map((s) => this.subRow(t, s, shown, under))];
     };
+
+    // One process: its command (the whole of it in the tooltip), how long it
+    // has run and its ports, and Matar. A click elsewhere on it opens what it
+    // is printing.
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const procRow = (a, p) => h_flex()
+      .id(`proc-${p.pid}`)
+      .pl(10)
+      .pr(4)
+      .py(4)
+      .gap(8)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        openProcessOutput({ agent: a.space_name || label(a), note: noteOfSpace(a.space), p });
+      })
+      .child(v_flex().id(`cmd-${p.pid}`).flex_1().min_w(0).tooltip(tip(p.name))
+        .child(div().truncate().font_family(mono).text_size(12).text_color(t.foreground).child(p.name))
+        .child(metaLine(t, this.kills, p)))
+      .child(killButton(t, `kill-${p.pid}`, this.kills, p, (cx) => this.readProcesses(cx, true)));
+    // An open agent's processes, a box between its row and its sub-agents.
+    // Under a project row the project's line passes by it unless the agent
+    // closes that line.
+    const procBox = (a, under) => h_flex()
+      .id(`procbox-${a.address}`)
+      .pl(under ? UNDER_PAD : PROC_PAD)
+      .pr(8)
+      .pb(4)
+      .flex_none()
+      .items_stretch()
+      .when(Boolean(under), (el) => el.child(treeCell(t, under.last ? "" : "\u2502", true)).child(div().w(PROC_UNDER).flex_none()))
+      .child(v_flex().flex_1().min_w(0).py(2).rounded(8).border(1).border_color(t.border).bg(t.canvas).children(procsOf(a).map((p) => procRow(a, p))));
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
@@ -457,6 +574,14 @@ export default class Agents extends View {
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
+        .when(busy(a), el => el.child(procPill(t, `procs-${a.address}`, procsOf(a).length)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.input))
+          .tooltip(counted(procsOf(a).length, "proceso", "procesos"))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.setOpen(toggleOpen(this.open, a.address), cx);
+          })))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a));
@@ -523,9 +648,19 @@ export default class Agents extends View {
     list = drawnAgents(groups.flatMap((g) => g.items));
     setAgentOrder(list.map((a) => a.address));
 
+    // The agents with processes and their total. The filter only hides what is
+    // drawn, and turns itself off when nothing runs.
+    const running = list.filter(busy);
+    const total = sumOf(running);
+    const addresses = running.map((a) => a.address);
+    const anyOpen = addresses.some((address) => this.open.includes(address));
+    if (!total) this.only = false;
+    const drawn = this.only ? groups.map((g) => ({ ...g, items: onlyBusy(g.items, busy) })).filter((g) => g.items.length) : groups;
+    const rowsOf = (item) => (item.kind === "row" ? [item.row] : item.rows.map((x) => x.row));
+
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
-      const open = !this.folded.has(g.id);
+      const open = !folded(g.id);
       const top = g.members.reduce((m, a) => ((RANK[a.status] ?? 0) > (RANK[m] ?? 0) ? a.status : m), null);
       return h_flex()
         .id(g.id)
@@ -539,7 +674,7 @@ export default class Agents extends View {
         .font_medium()
         .cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => toggleFold(g.id, cx))
+        .on_click((_e, cx) => foldOrLeave(g.id, cx))
         .child(div().truncate().text_color(t.dim).child(g.label))
         .when(byPriority || !open || g.sleeping === true, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
@@ -553,8 +688,19 @@ export default class Agents extends View {
     // too (none when every row sleeps). A project has one fold; its element's id
     // has the group's too, since Pinned can hold a folder of the same project.
     const foldId = (item) => `prj-${item.project}`;
+    // Open all: whatever folds an agent with processes away unfolds too.
+    const unfoldBusy = () => {
+      for (const g of groups) {
+        for (const item of g.items) {
+          if (!rowsOf(item).some(busy)) continue;
+          this.folded.delete(g.id);
+          if (item.kind === "project") this.folded.delete(foldId(item));
+        }
+      }
+    };
     const projectRow = (g, item) => {
-      const open = !this.folded.has(foldId(item));
+      const open = !folded(foldId(item));
+      const sum = open ? 0 : sumOf(rowsOf(item));
       const name = where.get(item.rows[0].row.space)?.name ?? "";
       const rank = open ? null : folderRank(item, rankOf);
       const top = rank === null ? null : RANK_STATUS[rank] ?? "idle";
@@ -568,11 +714,12 @@ export default class Agents extends View {
         .gap(9)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => toggleFold(foldId(item), cx))
+        .on_click((_e, cx) => foldOrLeave(foldId(item), cx))
         .child(svg("mods/workspace-chrome/folder.svg").size(16).flex_none().text_color(t.muted))
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).truncate().text_color(t.foreground).child(name))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(item.rows.length))))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(String(item.size ?? item.rows.length))))
+        .when(sum > 0, (el) => el.child(procPill(t, `procs-prj-${g.id}-${item.project}`, sum)))
         .when(Boolean(top), (el) => el.child(this.status(t, { status: top })))
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim));
     };
@@ -581,11 +728,11 @@ export default class Agents extends View {
     const body = (g) => g.items.flatMap((item) => {
       const draw = (r, under = null) => (r.asleep ? [sleepRow(r, under)] : withKids(r, under));
       if (item.kind === "row") return draw(item.row);
-      return [projectRow(g, item), ...(this.folded.has(foldId(item)) ? [] : item.rows.flatMap((x) => draw(x.row, x)))];
+      return [projectRow(g, item), ...(folded(foldId(item)) ? [] : item.rows.flatMap((x) => draw(x.row, x)))];
     });
     const rows = collapsed
       ? list.flatMap((a, i) => withKids(a, null, i))
-      : groups.flatMap((g) => (g.label === null ? body(g) : [header(g), ...(this.folded.has(g.id) ? [] : body(g))]));
+      : drawn.flatMap((g) => (g.label === null ? body(g) : [header(g), ...(folded(g.id) ? [] : body(g))]));
 
     return v_flex()
       .size_full()
@@ -605,16 +752,48 @@ export default class Agents extends View {
             .items_center()
             .justify_between()
             .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Agents"))
-            .child(
-              div()
-                .id("ag-sort")
-                .text_size(11)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "projects-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
-                .tooltip(`Sort agents: ${sort.label}`)
-                .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
-            ),
+            .child(h_flex().gap(8).items_center()
+              // Only when something runs: the total, which filters, and the
+              // button that closes or opens every agent's processes.
+              .when(total > 0, (el) => el
+                .child(procPill(t, "procs-total", total)
+                  .h(20)
+                  .when(this.only, (pill) => pill.bg(t.input))
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.input))
+                  .tooltip(this.only ? "Ver todos los agentes" : `${counted(total, "proceso", "procesos")} en ${counted(running.length, "agente", "agentes")} \u00b7 ver solo esos`)
+                  .on_click((_e, cx) => {
+                    this.only = !this.only;
+                    if (this.only) this.setOpen(openAll(this.open, addresses), cx);
+                    cx.notify();
+                  }))
+                .child(div()
+                  .id("procs-all")
+                  .w(22)
+                  .h(20)
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .rounded(5)
+                  .text_color(t.dim)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .tooltip(anyOpen ? "Minimizar todos los procesos" : "Abrir todos los procesos")
+                  .on_click((_e, cx) => {
+                    if (!anyOpen) unfoldBusy();
+                    this.setOpen(toggleAll(this.open, addresses), cx);
+                  })
+                  .child(svg(`mods/projects-agents/icons/${anyOpen ? "collapse" : "expand"}-all.svg`).size(14))))
+              .child(
+                div()
+                  .id("ag-sort")
+                  .text_size(11)
+                  .text_color(t.dim)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => openOverlay({ mod: "projects-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+                  .tooltip(`Sort agents: ${sort.label}`)
+                  .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
+              )),
         ),
       )
       .when(list.length === 0 && sleeping.length === 0 && !collapsed, (el) =>
